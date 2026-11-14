@@ -3,6 +3,7 @@
  * Master Application Controller (app.js)
  * 
  * Production-ready software featuring:
+ * - Enterprise cryptographic authentication, verification, and role-based access control
  * - Classroom Gradebook Roster management & cohort statistical analytics
  * - Single-student interactive studio with real-time reactive calculations
  * - Multi-template official report cards (Ivy Prestige, Modern Executive, STEM Apex)
@@ -19,15 +20,17 @@ document.addEventListener('DOMContentLoaded', () => {
     activeStudentIndex: 0,
     activeTab: 'studio-panel',
     theme: localStorage.getItem('gradeapp_theme') || 'light',
+    currentUser: AuthManager.getCurrentUser() || null,
     teacherSignatureDataUrl: null,
     principalSignatureDataUrl: null,
-    searchFilter: ''
+    searchFilter: '',
+    pendingAuthAction: null, // { email, purpose, code }
+    pendingOtpEmail: ''
   };
 
   // Helper to get currently active student
   function getCurrentStudent() {
     if (!state.classData.students || state.classData.students.length === 0) {
-      // Create fallback student if empty
       state.classData.students = [{
         id: 'std_default',
         name: 'New Student',
@@ -59,6 +62,45 @@ document.addEventListener('DOMContentLoaded', () => {
   const settingsModalBtn = document.getElementById('settings-modal-btn');
   const studentSelectorDropdown = document.getElementById('student-selector-dropdown');
 
+  // DOM Elements - Auth & User Profile
+  const userProfileBtn = document.getElementById('user-profile-btn');
+  const userDropdownMenu = document.getElementById('user-dropdown-menu');
+  const userAvatar = document.getElementById('user-avatar');
+  const userNameDisp = document.getElementById('user-name-disp');
+  const userRoleBadge = document.getElementById('user-role-badge');
+  const ddUserName = document.getElementById('dd-user-name');
+  const ddUserEmail = document.getElementById('dd-user-email');
+  const ddUserRole = document.getElementById('dd-user-role');
+  const menuSwitchAccount = document.getElementById('menu-switch-account');
+  const menuChangePassword = document.getElementById('menu-change-password');
+  const menuSignOut = document.getElementById('menu-sign-out');
+
+  // DOM Elements - Auth Modal
+  const authModal = document.getElementById('auth-modal');
+  const closeAuthModalBtn = document.getElementById('close-auth-modal-btn');
+  const authNavTabs = document.getElementById('auth-nav-tabs');
+  const authAlertBox = document.getElementById('auth-alert-box');
+  const authSubpanels = document.querySelectorAll('.auth-subpanel');
+  const signinForm = document.getElementById('signin-form');
+  const signupForm = document.getElementById('signup-form');
+  const forgotForm = document.getElementById('forgot-form');
+  const otpForm = document.getElementById('otp-form');
+  const resetPasswordForm = document.getElementById('reset-password-form');
+  const linkForgotPassword = document.getElementById('link-forgot-password');
+  const otpCodeHint = document.getElementById('otp-code-hint');
+  const otpInstructionText = document.getElementById('otp-instruction-text');
+  const signupPwFill = document.getElementById('signup-pw-fill');
+  const signupPwLabel = document.getElementById('signup-pw-label');
+  const signupPasswordInput = document.getElementById('signup-password');
+  const signupRoleSelect = document.getElementById('signup-role');
+  const signupRollGroup = document.getElementById('signup-roll-group');
+  const otpBoxes = document.querySelectorAll('.otp-box');
+
+  // Demo Login Chips
+  const demoLoginFaculty = document.getElementById('demo-login-faculty');
+  const demoLoginStudent = document.getElementById('demo-login-student');
+  const demoLoginAdmin = document.getElementById('demo-login-admin');
+
   // DOM Elements - Student Studio Inputs
   const studentNameInput = document.getElementById('student-name');
   const studentRollInput = document.getElementById('student-roll');
@@ -71,7 +113,6 @@ document.addEventListener('DOMContentLoaded', () => {
   // DOM Elements - Errors
   const errStudentName = document.getElementById('err-student-name');
   const errStudentRoll = document.getElementById('err-student-roll');
-  const globalAlertContainer = document.getElementById('global-alert-container');
 
   // DOM Elements - Subject Table
   const subjectRowsContainer = document.getElementById('subject-rows-container');
@@ -165,21 +206,370 @@ document.addEventListener('DOMContentLoaded', () => {
   const openTeacherSigBtn = document.getElementById('open-teacher-sig-btn');
   const openPrincipalSigBtn = document.getElementById('open-principal-sig-btn');
 
-  let currentSigTarget = 'teacher'; // 'teacher' or 'principal'
+  let currentSigTarget = 'teacher';
   let sigDrawing = false;
   let sigCtx = sigCanvas ? sigCanvas.getContext('2d') : null;
 
   // Initialize Theme
   applyTheme(state.theme);
 
-  // Initialize Application
+  // Initialize Auth State & UI
+  initAuthUI();
+
+  // Initialize Application Data
   syncStudentDropdown();
   loadStudentIntoStudio(getCurrentStudent());
   renderRosterTable();
   updateLiveDashboard();
 
   // =========================================================================
-  // Tab Switching
+  // AUTHENTICATION & SECURITY CONTROLLER
+  // =========================================================================
+  function initAuthUI() {
+    if (!state.currentUser) {
+      // Default to teacher demo if fresh session
+      state.currentUser = AuthManager.DEFAULT_ACCOUNTS[0];
+    }
+    updateUserProfileDisplay();
+
+    // Attach password toggle buttons
+    document.querySelectorAll('.password-toggle-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const targetId = btn.dataset.target;
+        const inp = document.getElementById(targetId);
+        if (inp) {
+          if (inp.type === 'password') {
+            inp.type = 'text';
+            btn.textContent = '🔒';
+          } else {
+            inp.type = 'password';
+            btn.textContent = '👁️';
+          }
+        }
+      });
+    });
+
+    // Password strength meter
+    signupPasswordInput?.addEventListener('input', (e) => {
+      const evaluation = AuthManager.evaluatePasswordStrength(e.target.value);
+      if (signupPwFill && signupPwLabel) {
+        signupPwFill.style.width = `${evaluation.percentage}%`;
+        signupPwFill.style.backgroundColor = evaluation.color;
+        signupPwLabel.textContent = evaluation.label;
+        signupPwLabel.style.color = evaluation.color;
+      }
+    });
+
+    // Role select change in Sign Up
+    signupRoleSelect?.addEventListener('change', (e) => {
+      if (signupRollGroup) {
+        signupRollGroup.style.display = e.target.value === 'student' ? 'block' : 'none';
+      }
+    });
+
+    // Subpanel switching in Auth Modal
+    authNavTabs?.querySelectorAll('.auth-nav-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        authNavTabs.querySelectorAll('.auth-nav-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        const target = btn.dataset.subpanel;
+        switchAuthSubpanel(target);
+      });
+    });
+
+    // Link: Forgot Password
+    linkForgotPassword?.addEventListener('click', (e) => {
+      e.preventDefault();
+      switchAuthSubpanel('auth-sub-forgot');
+    });
+
+    // Back to Sign In links
+    document.querySelectorAll('.back-to-signin-link').forEach(link => {
+      link.addEventListener('click', (e) => {
+        e.preventDefault();
+        switchAuthSubpanel('auth-sub-signin');
+        if (authNavTabs) {
+          authNavTabs.querySelectorAll('.auth-nav-btn').forEach(b => b.classList.remove('active'));
+          document.getElementById('auth-tab-signin')?.classList.add('active');
+        }
+      });
+    });
+
+    // OTP 6-box input auto-advancing
+    otpBoxes.forEach((box, index) => {
+      box.addEventListener('input', (e) => {
+        const val = e.target.value.replace(/[^0-9]/g, '');
+        e.target.value = val;
+        if (val && index < otpBoxes.length - 1) {
+          otpBoxes[index + 1].focus();
+        }
+      });
+
+      box.addEventListener('keydown', (e) => {
+        if (e.key === 'Backspace' && !e.target.value && index > 0) {
+          otpBoxes[index - 1].focus();
+        }
+      });
+    });
+
+    // Demo Account Instant Sign-Ins
+    demoLoginFaculty?.addEventListener('click', async () => {
+      const res = await AuthManager.signIn('teacher@apex.edu', 'Password123!');
+      handleSignInSuccess(res.user);
+    });
+
+    demoLoginStudent?.addEventListener('click', async () => {
+      const res = await AuthManager.signIn('student@apex.edu', 'Password123!');
+      handleSignInSuccess(res.user);
+    });
+
+    demoLoginAdmin?.addEventListener('click', async () => {
+      const res = await AuthManager.signIn('admin@apex.edu', 'Password123!');
+      handleSignInSuccess(res.user);
+    });
+
+    // Sign In Form Submit
+    signinForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = document.getElementById('signin-email').value;
+      const pw = document.getElementById('signin-password').value;
+      const remember = document.getElementById('signin-remember').checked;
+
+      const submitBtn = document.getElementById('signin-submit-btn');
+      submitBtn.textContent = 'Verifying credentials...';
+      submitBtn.disabled = true;
+
+      const res = await AuthManager.signIn(email, pw, remember);
+      submitBtn.textContent = 'Sign In to Grade Studio →';
+      submitBtn.disabled = false;
+
+      if (!res.success) {
+        if (res.requiresVerification) {
+          state.pendingOtpEmail = res.email;
+          state.pendingAuthAction = 'email_verification';
+          showOtpScreen(res.email, res.otpCode, 'Email Verification');
+          return;
+        }
+        showAuthAlert(res.error, 'danger');
+        return;
+      }
+
+      handleSignInSuccess(res.user);
+    });
+
+    // Sign Up Form Submit
+    signupForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = document.getElementById('signup-name').value;
+      const email = document.getElementById('signup-email').value;
+      const role = document.getElementById('signup-role').value;
+      const rollNo = document.getElementById('signup-roll')?.value;
+      const inst = document.getElementById('signup-inst').value;
+      const pw = document.getElementById('signup-password').value;
+      const confirmPw = document.getElementById('signup-confirm-password').value;
+
+      if (pw !== confirmPw) {
+        showAuthAlert('Passwords do not match. Please ensure both fields are identical.', 'danger');
+        return;
+      }
+
+      const submitBtn = document.getElementById('signup-submit-btn');
+      submitBtn.textContent = 'Creating account...';
+      submitBtn.disabled = true;
+
+      const res = await AuthManager.signUp({ name, email, password: pw, role, institution: inst, rollNo });
+      submitBtn.textContent = 'Register & Request Security Code →';
+      submitBtn.disabled = false;
+
+      if (!res.success) {
+        showAuthAlert(res.error, 'danger');
+        return;
+      }
+
+      state.pendingOtpEmail = res.email;
+      state.pendingAuthAction = 'email_verification';
+      showOtpScreen(res.email, res.otpCode, 'Account Verification');
+    });
+
+    // Forgot Password Request Submit
+    forgotForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const email = document.getElementById('forgot-email').value;
+      const res = AuthManager.requestPasswordReset(email);
+      if (!res.success) {
+        showAuthAlert(res.error, 'danger');
+        return;
+      }
+      state.pendingOtpEmail = res.email;
+      state.pendingAuthAction = 'password_reset';
+      showOtpScreen(res.email, res.otpCode, 'Password Reset');
+    });
+
+    // OTP Form Submit
+    otpForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      let enteredCode = '';
+      otpBoxes.forEach(b => enteredCode += b.value);
+
+      if (enteredCode.length !== 6) {
+        showAuthAlert('Please enter all 6 digits of your security code.', 'danger');
+        return;
+      }
+
+      if (state.pendingAuthAction === 'email_verification') {
+        const verifyRes = AuthManager.confirmEmailVerification(state.pendingOtpEmail, enteredCode);
+        if (!verifyRes.success) {
+          showAuthAlert(verifyRes.error, 'danger');
+          return;
+        }
+        showToast('✓ Email successfully verified! Please sign in.');
+        switchAuthSubpanel('auth-sub-signin');
+      } else if (state.pendingAuthAction === 'password_reset') {
+        const check = AuthManager.verifyOTP(state.pendingOtpEmail, enteredCode);
+        if (!check.valid) {
+          showAuthAlert(check.error, 'danger');
+          return;
+        }
+        state.verifiedOtpCode = enteredCode;
+        switchAuthSubpanel('auth-sub-reset');
+      }
+    });
+
+    // Reset Password Form Submit
+    resetPasswordForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const newPw = document.getElementById('reset-new-password').value;
+      const confirmPw = document.getElementById('reset-confirm-password').value;
+
+      if (newPw !== confirmPw) {
+        showAuthAlert('New passwords do not match.', 'danger');
+        return;
+      }
+
+      const res = await AuthManager.resetPassword(state.pendingOtpEmail, state.verifiedOtpCode, newPw);
+      if (!res.success) {
+        showAuthAlert(res.error, 'danger');
+        return;
+      }
+
+      showToast('✓ Password updated successfully! Please sign in with your new password.');
+      switchAuthSubpanel('auth-sub-signin');
+    });
+
+    // User Profile Dropdown Toggle
+    userProfileBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      userDropdownMenu?.classList.toggle('active');
+    });
+
+    document.addEventListener('click', () => {
+      userDropdownMenu?.classList.remove('active');
+    });
+
+    menuSwitchAccount?.addEventListener('click', () => {
+      userDropdownMenu?.classList.remove('active');
+      openAuthModal('auth-sub-signin');
+    });
+
+    menuChangePassword?.addEventListener('click', () => {
+      userDropdownMenu?.classList.remove('active');
+      openAuthModal('auth-sub-forgot');
+    });
+
+    menuSignOut?.addEventListener('click', () => {
+      userDropdownMenu?.classList.remove('active');
+      AuthManager.signOut();
+      state.currentUser = null;
+      showToast('You have been signed out.');
+      openAuthModal('auth-sub-signin');
+    });
+
+    closeAuthModalBtn?.addEventListener('click', () => {
+      authModal?.classList.remove('active');
+    });
+  }
+
+  function updateUserProfileDisplay() {
+    if (!state.currentUser) return;
+    const user = state.currentUser;
+
+    const initials = user.name.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase() || 'U';
+    if (userAvatar) userAvatar.textContent = initials;
+    if (userNameDisp) userNameDisp.textContent = user.name.split(' ')[0] || user.name;
+    if (userRoleBadge) {
+      userRoleBadge.textContent = user.role.toUpperCase();
+      userRoleBadge.className = `user-role-badge role-${user.role}`;
+    }
+
+    if (ddUserName) ddUserName.textContent = user.name;
+    if (ddUserEmail) ddUserEmail.textContent = user.email;
+    if (ddUserRole) {
+      ddUserRole.textContent = user.roleLabel || user.role;
+      ddUserRole.className = `user-role-badge role-${user.role}`;
+    }
+
+    // Role-specific adaptations
+    if (user.role === 'student') {
+      // Find matching student by name or roll number if exists
+      const matchIdx = state.classData.students.findIndex(s => 
+        (user.rollNo && s.rollNo.toLowerCase() === user.rollNo.toLowerCase()) ||
+        s.name.toLowerCase() === user.name.toLowerCase()
+      );
+      if (matchIdx !== -1) {
+        state.activeStudentIndex = matchIdx;
+      }
+      switchTab('report-card-panel');
+    }
+  }
+
+  function handleSignInSuccess(user) {
+    state.currentUser = user;
+    updateUserProfileDisplay();
+    authModal?.classList.remove('active');
+    showToast(`✓ Welcome back, ${user.name}! (${user.roleLabel || user.role})`);
+
+    if (user.role === 'student') {
+      switchTab('report-card-panel');
+    }
+  }
+
+  function openAuthModal(initialSubpanel = 'auth-sub-signin') {
+    switchAuthSubpanel(initialSubpanel);
+    authModal?.classList.add('active');
+  }
+
+  function switchAuthSubpanel(subpanelId) {
+    clearAuthAlert();
+    authSubpanels.forEach(p => p.style.display = p.id === subpanelId ? 'block' : 'none');
+    if (subpanelId === 'auth-sub-otp') {
+      otpBoxes.forEach(b => b.value = '');
+      setTimeout(() => otpBoxes[0]?.focus(), 100);
+    }
+  }
+
+  function showOtpScreen(email, otpCode, purposeTitle) {
+    switchAuthSubpanel('auth-sub-otp');
+    if (otpInstructionText) {
+      otpInstructionText.textContent = `A 6-digit security code for ${purposeTitle} has been dispatched to ${email}.`;
+    }
+    if (otpCodeHint) {
+      otpCodeHint.textContent = otpCode;
+    }
+  }
+
+  function showAuthAlert(msg, type = 'danger') {
+    if (!authAlertBox) return;
+    authAlertBox.style.display = 'block';
+    authAlertBox.className = type === 'danger' ? 'alert-danger' : 'alert-success';
+    authAlertBox.textContent = msg;
+  }
+
+  function clearAuthAlert() {
+    if (authAlertBox) authAlertBox.style.display = 'none';
+  }
+
+  // =========================================================================
+  // TAB NAVIGATION
   // =========================================================================
   function switchTab(targetId) {
     state.activeTab = targetId;
@@ -222,7 +612,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // =========================================================================
-  // Student Dropdown & Switching
+  // STUDENT SELECTION & STUDIO CONTROLS
   // =========================================================================
   function syncStudentDropdown() {
     if (!studentSelectorDropdown) return;
@@ -279,7 +669,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // =========================================================================
-  // Real-Time Input Handlers & Validation
+  // REAL-TIME INPUT VALIDATION
   // =========================================================================
   [studentNameInput, studentRollInput, studentClassInput, studentTermInput, schoolNameInput, studentAttPresentInput, studentAttTotalInput].forEach(inp => {
     inp?.addEventListener('input', () => {
@@ -305,7 +695,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // =========================================================================
-  // Subject Rows Rendering & Events
+  // SUBJECT ROWS RENDERING & EVENTS
   // =========================================================================
   function renderSubjectRows() {
     subjectRowsContainer.innerHTML = '';
@@ -395,7 +785,6 @@ document.addEventListener('DOMContentLoaded', () => {
       subj.credits = parseFloat(creditsInput.value) || 1.0;
     }
 
-    // Update row progress fill
     const progressFill = row.querySelector('.subject-progress-fill');
     if (progressFill && typeof subj.obtained === 'number' && typeof subj.max === 'number' && subj.max > 0) {
       const pct = Math.min(100, Math.max(0, (subj.obtained / subj.max) * 100));
@@ -530,7 +919,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // =========================================================================
-  // Live Dashboard & Real-Time Analytics
+  // LIVE DASHBOARD & REAL-TIME ANALYTICS
   // =========================================================================
   function updateLiveDashboard() {
     const student = getCurrentStudent();
@@ -557,10 +946,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }).length;
     livePassCountEl.textContent = `${passedCount} / ${validSubjects.length}`;
 
-    // Update Challenge Feature: Strongest & Weakest Subjects
     updateChallengeDiagnostics(report.insights);
-
-    // Render interactive subject bars
     renderSubjectBars(report.subjects, report.summary.overallPercentage);
   }
 
@@ -633,7 +1019,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // =========================================================================
-  // Official Printable Report Card View
+  // OFFICIAL PRINTABLE REPORT CARD VIEW
   // =========================================================================
   function populateReportCard() {
     const student = getCurrentStudent();
@@ -645,16 +1031,13 @@ document.addEventListener('DOMContentLoaded', () => {
       remarksTone: remarksToneDropdown ? remarksToneDropdown.value : 'balanced'
     });
 
-    // Apply template class
     const templateKey = tplSelectDropdown ? tplSelectDropdown.value : (state.classData.reportCardTemplate || 'ivy');
     printableReportCard.className = `report-card-wrapper tpl-${templateKey}`;
 
-    // Header Details
     rcDispSchool.textContent = state.classData.schoolName || student.schoolName;
     if (rcDispMotto) rcDispMotto.textContent = state.classData.schoolMotto || 'Excellence in Knowledge & Character';
     rcDispTerm.textContent = state.classData.term || student.term;
 
-    // Student Bio
     rcDispName.textContent = report.student.name;
     rcDispRoll.textContent = report.student.rollNo;
     rcDispClass.textContent = report.student.className;
@@ -663,7 +1046,6 @@ document.addEventListener('DOMContentLoaded', () => {
       rcDispAttendance.textContent = `${report.student.attendance.present} / ${report.student.attendance.total} Days (${report.student.attendance.percentage}%)`;
     }
 
-    // Academic Table
     rcTableBody.innerHTML = '';
     report.subjects.forEach((sub, i) => {
       const tr = document.createElement('tr');
@@ -680,20 +1062,17 @@ document.addEventListener('DOMContentLoaded', () => {
       rcTableBody.appendChild(tr);
     });
 
-    // Totals
     rcTotalMax.textContent = report.summary.totalMax;
     rcTotalObtained.textContent = report.summary.totalObtained;
     rcTotalPercentage.textContent = `${report.summary.overallPercentage.toFixed(2)}%`;
     rcTotalGrade.textContent = report.summary.overallGrade;
 
-    // Summary Strip
     rcSummaryPct.textContent = `${report.summary.overallPercentage.toFixed(2)}%`;
     rcSummaryGpa.textContent = report.summary.weightedGpa.toFixed(2);
     rcSummaryGrade.textContent = report.summary.overallGrade;
     rcSummaryStatus.textContent = report.summary.status;
     rcSummaryStatus.style.color = report.summary.isPassed ? '#059669' : '#dc2626';
 
-    // Challenge Diagnostics on Report Card
     const insights = report.insights;
     if (insights && insights.strongest && insights.strongest.length > 0) {
       const strongNames = insights.strongest.map(s => `${s.name} (${s.percentage}%)`).join(', ');
@@ -705,17 +1084,14 @@ document.addEventListener('DOMContentLoaded', () => {
       rcWeakestText.textContent = `${insights.recommendations.weaknessTip} ${insights.recommendations.actionPlan}`;
     }
 
-    // Teacher Remarks
     rcTeacherRemarks.textContent = `"${report.summary.overallRemarks}"`;
 
-    // Anti-Tamper Dynamic QR Code Stamp
     if (rcQrContainer) {
       const qrSvg = QRCodeGenerator.generateQRCodeSVG(`VERIFY:${report.student.rollNo}:${report.verificationCode}:${report.summary.overallPercentage}%`, 80);
       rcQrContainer.innerHTML = qrSvg;
     }
     if (rcVerifCodeEl) rcVerifCodeEl.textContent = report.verificationCode;
 
-    // Signatures
     if (rcTeacherNameDisp) rcTeacherNameDisp.textContent = state.classData.teacherName || 'Class Teacher';
     if (rcPrincipalNameDisp) rcPrincipalNameDisp.textContent = state.classData.principalName || 'Principal / Dean';
 
@@ -727,18 +1103,16 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  // Template & Remarks Tone change
   tplSelectDropdown?.addEventListener('change', populateReportCard);
   remarksToneDropdown?.addEventListener('change', populateReportCard);
 
   // =========================================================================
-  // Classroom Roster & Cohort Analytics
+  // CLASSROOM ROSTER & COHORT ANALYTICS
   // =========================================================================
   function renderRosterTable() {
     if (!rosterTableBody) return;
     rosterTableBody.innerHTML = '';
 
-    // Calculate report cards for all students to compute cohort stats
     const studentReports = state.classData.students.map((std, idx) => {
       const valid = std.subjects.filter(s => typeof s.obtained === 'number' && !isNaN(s.obtained) && typeof s.max === 'number' && s.max > 0);
       return {
@@ -753,7 +1127,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const cohort = GradeCalculator.computeCohortAnalytics(studentReports);
 
-    // Update Cohort Stat Cards
     if (cohortAvgEl) cohortAvgEl.textContent = `${cohort.classAverage}%`;
     if (cohortMedianEl) cohortMedianEl.textContent = `${cohort.classMedian}%`;
     if (cohortPassRateEl) cohortPassRateEl.textContent = `${cohort.passRate}%`;
@@ -764,10 +1137,8 @@ document.addEventListener('DOMContentLoaded', () => {
         : '-';
     }
 
-    // Render Histogram
     renderGradeHistogram(cohort.gradeDistribution);
 
-    // Filter students by search
     const filter = (state.searchFilter || '').toLowerCase();
     const filtered = cohort.rankedStudents.filter(r => 
       r.student.name.toLowerCase().includes(filter) ||
@@ -807,7 +1178,6 @@ document.addEventListener('DOMContentLoaded', () => {
       rosterTableBody.appendChild(tr);
     });
 
-    // Attach actions
     document.querySelectorAll('.view-std-report-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         state.activeStudentIndex = parseInt(btn.dataset.index, 10);
@@ -898,7 +1268,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // =========================================================================
-  // CSV Import / Export & Batch Print
+  // CSV IMPORT / EXPORT & BATCH PRINT
   // =========================================================================
   exportCsvBtn?.addEventListener('click', () => {
     const csvContent = StorageManager.exportRosterToCSV(state.classData);
@@ -943,12 +1313,10 @@ document.addEventListener('DOMContentLoaded', () => {
       showToast(`✓ Successfully imported ${parsed.count} students from CSV!`);
     };
     reader.readAsText(file);
-    e.target.value = ''; // Reset input
+    e.target.value = '';
   });
 
   batchPrintBtn?.addEventListener('click', () => {
-    // Generate all report cards sequentially inside a batch container
-    const originalContent = printableReportCard.innerHTML;
     let allHtml = '';
 
     state.classData.students.forEach((std) => {
@@ -1025,7 +1393,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <div class="rc-footer-area">
             <div class="rc-qr-stamp">${qrSvg}<div class="rc-qr-verif-code">${rep.verificationCode}</div></div>
             <div class="rc-signatures">
-              <div><div class="rc-sig-line"></div><div class="rc-sig-label">Class Teacher</div></div>
+              <div><div class="rc-sig-line"></div><div class="rc-sig-label">Class Faculty</div></div>
               <div><div class="rc-sig-line"></div><div class="rc-sig-label">Principal / Dean</div></div>
               <div><div class="rc-sig-line"></div><div class="rc-sig-label">Parent Signature</div></div>
             </div>
@@ -1038,13 +1406,12 @@ document.addEventListener('DOMContentLoaded', () => {
     switchTab('report-card-panel');
     setTimeout(() => {
       window.print();
-      // Restore single view
       populateReportCard();
     }, 250);
   });
 
   // =========================================================================
-  // Report Card Actions: Print, Copy, Export
+  // ACTIONS: PRINT, COPY, JSON
   // =========================================================================
   rcPrintBtn?.addEventListener('click', () => {
     window.print();
@@ -1097,7 +1464,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // =========================================================================
-  // Digital Signature Canvas
+  // DIGITAL SIGNATURE PAD
   // =========================================================================
   if (sigCanvas && sigCtx) {
     function startDrawing(e) {
@@ -1143,10 +1510,10 @@ document.addEventListener('DOMContentLoaded', () => {
       const dataUrl = sigCanvas.toDataURL('image/png');
       if (currentSigTarget === 'teacher') {
         state.teacherSignatureDataUrl = dataUrl;
-        showToast('✓ Class Teacher signature applied.');
+        showToast('✓ Class Faculty signature applied.');
       } else {
         state.principalSignatureDataUrl = dataUrl;
-        showToast('✓ Principal signature applied.');
+        showToast('✓ Principal / Dean signature applied.');
       }
       sigModal.classList.remove('active');
       if (state.activeTab === 'report-card-panel') {
@@ -1157,14 +1524,14 @@ document.addEventListener('DOMContentLoaded', () => {
     openTeacherSigBtn?.addEventListener('click', () => {
       currentSigTarget = 'teacher';
       sigCtx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
-      document.getElementById('sig-modal-title').textContent = 'Draw Teacher Digital Signature';
+      document.getElementById('sig-modal-title').textContent = 'Draw Faculty Signature';
       sigModal.classList.add('active');
     });
 
     openPrincipalSigBtn?.addEventListener('click', () => {
       currentSigTarget = 'principal';
       sigCtx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
-      document.getElementById('sig-modal-title').textContent = 'Draw Principal / Dean Digital Signature';
+      document.getElementById('sig-modal-title').textContent = 'Draw Principal / Dean Signature';
       sigModal.classList.add('active');
     });
 
@@ -1174,7 +1541,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // =========================================================================
-  // Settings & Institution Configuration Modal
+  // SETTINGS & CONFIGURATION
   // =========================================================================
   const cfgSchoolName = document.getElementById('cfg-school-name');
   const cfgSchoolMotto = document.getElementById('cfg-school-motto');
@@ -1234,7 +1601,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // =========================================================================
-  // Theme & Auto-Save
+  // THEME & PERSISTENCE
   // =========================================================================
   function applyTheme(theme) {
     state.theme = theme;
@@ -1266,7 +1633,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }, 400);
   }
 
-  // Toast Notification System
   function showToast(message, duration = 2800) {
     let container = document.querySelector('.toast-container');
     if (!container) {

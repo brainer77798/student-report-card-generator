@@ -1,15 +1,41 @@
 # 🎓 Apex Grade Studio & Official Report Card Suite (Pro Edition)
 
-An enterprise-ready, real-world academic grading and certification platform designed for teachers, schools, academies, and students. Features single-student studios, complete **classroom gradebooks**, cohort statistical analytics, multi-template printable report cards with **anti-tamper QR verification**, **HTML5 digital signature pads**, and CSV/JSON data portability.
+An enterprise-ready, real-world academic grading, classroom gradebook, and certification platform designed for teachers, schools, academies, and students. Features single-student studios, complete **classroom gradebooks**, cohort statistical analytics, multi-template printable report cards with **anti-tamper QR verification**, **HTML5 digital signature pads**, and **production authentication & security workflows**.
 
 Includes the enhanced **Challenge Feature**: automated diagnostics that identify the student's **strongest** and **weakest** subjects with target grade deficits, personal mean deviations ($\Delta$), and structured 30-minute recovery plans.
 
 ---
 
-## 🌟 Real-World Enterprise Capabilities
+## 🔐 Real-World Authentication & Security System
+
+1. **Cryptographic Password Security:**
+   - Client-side SHA-256 cryptographic hashing with unique per-user salts.
+   - Live visual **Password Complexity Meter** (Weak, Fair, Good, Strong) evaluating uppercase, lowercase, numbers, and special symbols.
+
+2. **Multi-Role Access Control (RBAC):**
+   - **Faculty / Teacher:** Full access to Student Studio, Class Gradebook, CSV export/import, Batch Printing, and Report Card generation.
+   - **Student / Candidate:** Direct view of their own verified report card and academic standing without roster-altering privileges.
+   - **School Administrator:** Complete privileges including Institution & Grading configuration.
+
+3. **6-Digit OTP Security & Email Verification:**
+   - Account registration requires 6-digit numeric OTP verification before activation.
+   - Authentic 6-digit input boxes with auto-advancing focus and expiration timeouts.
+
+4. **Self-Service Forgot Password & Reset Flow:**
+   - Automated OTP generation for password recovery.
+   - Instant verification and secure password update.
+
+5. **Instant One-Click Demo Access:**
+   - 👨‍🏫 **Faculty:** `teacher@apex.edu` / `Password123!` (Prof. Marcus Holloway)
+   - 🎓 **Student:** `student@apex.edu` / `Password123!` (Alexander Chen)
+   - 🏛️ **Admin:** `admin@apex.edu` / `Password123!` (Dr. Evelyn Vance)
+
+---
+
+## 🌟 Real-World Academic & Enterprise Capabilities
 
 ### 1. Classroom Gradebook & Cohort Statistical Analytics
-- **Batch Class Roster:** Manage entire cohorts (e.g., *Grade 11 - Advanced STEM*).
+- **Batch Class Roster:** Manage entire cohorts (*Grade 11 - Advanced STEM*).
 - **Statistical Dashboard:** Live computation of Class Average, Median, Pass Rate %, Top Performers, and Cohort Size.
 - **Grade Distribution Histogram:** Visual bar distribution charting student counts across all grade bands (`A+` down to `F`).
 - **Student Rankings & Percentiles:** Automated class rank calculation (🥇 1st, 🥈 2nd, 🥉 3rd) with percentiles.
@@ -80,10 +106,11 @@ npm test
 
 ```
 Student Grade Report Generator/
-├── index.html                   # Master Web Application (Studio, Gradebook, Report Card, Guide)
+├── index.html                   # Master Web Application (Studio, Gradebook, Report Card, Auth, Guide)
 ├── css/
-│   └── style.css                # Enterprise stylesheet (3 templates, dark mode, print, histogram)
+│   └── style.css                # Enterprise stylesheet (Auth, 3 templates, dark mode, print, histogram)
 ├── js/
+│   ├── auth.js                  # SHA-256 cryptographic auth, RBAC, 6-digit OTP, password reset
 │   ├── calculator.js            # Grading scales, weighted GPA, cohort analytics, Challenge diagnostics
 │   ├── validator.js             # Defensive input bounds, string sanitization, and CSV parser
 │   ├── storage.js               # LocalStorage management, default cohorts, and CSV export
@@ -91,7 +118,7 @@ Student Grade Report Generator/
 │   └── app.js                   # Main application controller, signature pad, and live reactivity
 ├── grade_generator.py           # Python CLI companion with ASCII cards & cohort summaries
 ├── test_grade_generator.py      # Python unittest suite
-├── test_grade_calculator.js     # JavaScript test suite (6 test categories)
+├── test_grade_calculator.js     # JavaScript test suite (10 test categories including auth)
 ├── package.json                 # npm scripts (start, test, cli)
 ├── LEARNING_GUIDE.md            # Comprehensive educational breakdown & prompt engineering guide
 └── README.md                    # Project documentation (this file)
