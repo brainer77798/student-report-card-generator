@@ -1,0 +1,786 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Apex Grade Studio & Official Report Card Suite</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;800;900&family=Inter:wght@400;500;600;700;800&family=Fira+Code:wght@500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+  <!-- Hidden CSV File Input -->
+  <input type="file" id="csv-file-input" accept=".csv" style="display: none;">
+
+  <!-- Application Header & Top Navigation Bar -->
+  <header class="app-header">
+    <div class="container header-content">
+      
+      <!-- Brand & Title -->
+      <div class="brand-wrapper">
+        <div class="brand-icon">🎓</div>
+        <div>
+          <h1 class="brand-title">
+            Apex Grade Studio
+            <span class="brand-badge">Pro Suite</span>
+          </h1>
+          <p class="brand-subtitle">Enterprise Academic Gradebook & Report Card Generator</p>
+        </div>
+      </div>
+
+      <!-- Navigation Tabs -->
+      <nav class="view-tabs" role="tablist">
+        <button class="tab-btn active" id="tab-studio" data-target="studio-panel" role="tab" aria-selected="true">
+          ✏️ Student Studio
+        </button>
+        <button class="tab-btn" id="tab-roster" data-target="roster-panel" role="tab" aria-selected="false">
+          👥 Class Gradebook
+        </button>
+        <button class="tab-btn" id="tab-report" data-target="report-card-panel" role="tab" aria-selected="false">
+          📜 Official Report Card
+        </button>
+        <button class="tab-btn" id="tab-learn" data-target="learning-panel" role="tab" aria-selected="false">
+          💡 Learning Guide
+        </button>
+      </nav>
+
+      <!-- Utility Actions -->
+      <div class="header-actions">
+        <!-- Quick Switch Student Dropdown -->
+        <select id="student-selector-dropdown" class="form-control" style="width: auto; max-width: 190px; padding: 0.35rem 0.6rem; font-size: 0.8rem;" title="Switch active student">
+          <!-- Populated dynamically -->
+        </select>
+
+        <span class="save-status-pill" id="save-status-indicator">
+          ✓ Auto-Saved
+        </span>
+
+        <button class="btn btn-outline btn-icon" id="settings-modal-btn" title="Institution & Grading Settings">
+          ⚙️
+        </button>
+
+        <button class="btn btn-outline btn-icon" id="theme-toggle-btn" title="Toggle Light/Dark Theme">
+          <span id="theme-icon">🌙</span>
+        </button>
+      </div>
+
+    </div>
+  </header>
+
+  <!-- Main Application Body -->
+  <main class="main-content">
+    <div class="container">
+
+      <!-- ===================================================================
+           VIEW 1: INDIVIDUAL STUDENT STUDIO (Input Marks & Live Reactive Dashboard)
+           =================================================================== -->
+      <section id="studio-panel" class="view-panel active" role="tabpanel" aria-labelledby="tab-studio">
+        
+        <div class="studio-grid">
+          
+          <!-- Left Forms Column -->
+          <div class="studio-forms">
+            
+            <!-- Student Bio Card -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">👤 Student Identification & Bio</h2>
+                  <p class="card-subtitle">Official candidate records and attendance metrics</p>
+                </div>
+              </div>
+
+              <div class="form-grid-3">
+                <div class="form-group">
+                  <label class="form-label" for="student-name">
+                    Student Full Name <span class="req">*</span>
+                  </label>
+                  <input type="text" id="student-name" class="form-control" placeholder="Student Name">
+                  <div class="feedback-error" id="err-student-name"></div>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="student-roll">
+                    Roll / Student ID <span class="req">*</span>
+                  </label>
+                  <input type="text" id="student-roll" class="form-control" placeholder="Roll Number">
+                  <div class="feedback-error" id="err-student-roll"></div>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="student-class">Class / Cohort</label>
+                  <input type="text" id="student-class" class="form-control" placeholder="Class Name">
+                </div>
+              </div>
+
+              <div class="form-grid-4" style="margin-top: 0.85rem;">
+                <div class="form-group">
+                  <label class="form-label" for="student-term">Academic Term</label>
+                  <input type="text" id="student-term" class="form-control" placeholder="Term">
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="school-name">School / Institute</label>
+                  <input type="text" id="school-name" class="form-control" placeholder="School Name">
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="student-att-present">Days Present</label>
+                  <input type="number" id="student-att-present" class="form-control" min="0" max="365" placeholder="95">
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="student-att-total">Total Term Days</label>
+                  <input type="number" id="student-att-total" class="form-control" min="1" max="365" placeholder="100">
+                </div>
+              </div>
+            </div>
+
+            <!-- Subject Scores Entry Card -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">📚 Subject Scores & Marks Entry</h2>
+                  <p class="card-subtitle">Input marks obtained, max marks, and credit hour weighting</p>
+                </div>
+                <div style="display: flex; gap: 0.4rem;">
+                  <button type="button" class="btn btn-outline btn-sm" id="toggle-weights-btn">
+                    ⚖️ Weights: OFF
+                  </button>
+                  <button type="button" class="btn btn-primary btn-sm" id="add-subject-btn">
+                    ➕ Add Subject
+                  </button>
+                </div>
+              </div>
+
+              <!-- Presets & Toolbar -->
+              <div class="preset-toolbar">
+                <div class="preset-group">
+                  <span style="font-weight: 700;">Curricula Presets:</span>
+                  <button type="button" class="btn btn-outline btn-sm preset-btn" data-preset="stem">
+                    🔬 STEM Track
+                  </button>
+                  <button type="button" class="btn btn-outline btn-sm preset-btn" data-preset="humanities">
+                    🎨 Humanities
+                  </button>
+                  <button type="button" class="btn btn-outline btn-sm preset-btn" data-preset="cbse">
+                    📖 High School Core
+                  </button>
+                </div>
+                <div class="preset-group">
+                  <button type="button" class="btn btn-danger-outline btn-sm" id="reset-subjects-btn">
+                    🗑️ Reset
+                  </button>
+                </div>
+              </div>
+
+              <!-- Subject Rows Table -->
+              <div class="table-responsive">
+                <table class="subject-table">
+                  <thead>
+                    <tr>
+                      <th>Subject Name</th>
+                      <th>Marks Obtained</th>
+                      <th>Max Marks</th>
+                      <th style="text-align: right;">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="subject-rows-container">
+                    <!-- Populated dynamically -->
+                  </tbody>
+                </table>
+              </div>
+
+              <!-- Studio Bottom Actions -->
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 1.25rem; flex-wrap: wrap; gap: 0.75rem;">
+                <button type="button" class="btn btn-outline" id="add-subject-btn-secondary">
+                  ➕ Add Another Subject
+                </button>
+
+                <button type="button" class="btn btn-primary" id="generate-report-btn">
+                  📜 Preview Official Report Card →
+                </button>
+              </div>
+
+            </div>
+
+          </div>
+
+          <!-- Right Column: Real-Time Scorecard & Challenge Feature -->
+          <aside class="studio-sidebar">
+            <div class="sticky-sidebar">
+
+              <div class="card" style="padding: 1.2rem;">
+                <div class="card-header" style="margin-bottom: 0.85rem; padding-bottom: 0.5rem;">
+                  <h3 class="card-title" style="font-size: 0.95rem;">📊 Real-Time Scorecard</h3>
+                  <span style="font-size: 0.7rem; color: var(--text-muted); font-weight: 700;">LIVE REACTIVE</span>
+                </div>
+
+                <!-- Hero Percentage -->
+                <div class="summary-score-hero">
+                  <div class="score-big" id="live-percentage">0.00%</div>
+                  <div class="score-meta" id="live-marks-ratio">0 / 0 Total Marks</div>
+                  <div>
+                    <span class="status-pill status-passed" id="live-status-pill">Pending</span>
+                  </div>
+                </div>
+
+                <!-- Key Metrics Grid -->
+                <div class="metrics-grid">
+                  <div class="metric-box">
+                    <div class="metric-label">Grade</div>
+                    <div class="metric-value" id="live-grade" style="color: var(--primary-600);">-</div>
+                  </div>
+                  <div class="metric-box">
+                    <div class="metric-label">Weighted GPA</div>
+                    <div class="metric-value" id="live-gpa">-</div>
+                  </div>
+                  <div class="metric-box">
+                    <div class="metric-label">Performance Tier</div>
+                    <div class="metric-value" id="live-tier" style="font-size: 0.9rem;">-</div>
+                  </div>
+                  <div class="metric-box">
+                    <div class="metric-label">Pass Ratio</div>
+                    <div class="metric-value" id="live-pass-count">0 / 0</div>
+                  </div>
+                </div>
+
+                <!-- ==============================================================
+                     CHALLENGE FEATURE CARDS: Strongest & Weakest Diagnostics
+                     ============================================================== -->
+                <div style="margin-top: 0.75rem;">
+                  <div style="font-size: 0.75rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); margin-bottom: 0.5rem; display: flex; align-items: center; justify-content: space-between;">
+                    <span>🏆 Subject Diagnostics</span>
+                    <span style="font-size: 0.68rem; background: var(--primary-50); color: var(--primary-600); padding: 0.1rem 0.4rem; border-radius: 4px;">Challenge</span>
+                  </div>
+
+                  <!-- Strongest Subject -->
+                  <div class="challenge-box strongest" id="strongest-box">
+                    <div class="challenge-header">
+                      <div class="challenge-title">
+                        <span>🌟</span>
+                        <span>Strongest Subject</span>
+                      </div>
+                      <span class="challenge-badge" id="strongest-pct">--%</span>
+                    </div>
+                    <div class="challenge-subject-name" id="strongest-name">Calculating...</div>
+                    <p class="challenge-advice" id="strongest-advice">Add subjects to evaluate strengths.</p>
+                  </div>
+
+                  <!-- Weakest Subject -->
+                  <div class="challenge-box weakest" id="weakest-box">
+                    <div class="challenge-header">
+                      <div class="challenge-title">
+                        <span>🎯</span>
+                        <span>Weakest Subject</span>
+                      </div>
+                      <span class="challenge-badge" id="weakest-pct">--%</span>
+                    </div>
+                    <div class="challenge-subject-name" id="weakest-name">Calculating...</div>
+                    <p class="challenge-advice" id="weakest-advice">Add subjects to evaluate focus areas.</p>
+                  </div>
+                </div>
+
+                <!-- Subject Breakdown Preview with Deviation -->
+                <div style="margin-top: 1rem;">
+                  <div style="font-size: 0.725rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); margin-bottom: 0.4rem;">
+                    Curriculum Performance & Deviation
+                  </div>
+                  <div id="live-subject-bars" style="display: flex; flex-direction: column; gap: 0.5rem;">
+                    <!-- Rendered dynamically -->
+                  </div>
+                </div>
+
+              </div>
+
+            </div>
+          </aside>
+
+        </div>
+
+      </section>
+
+
+      <!-- ===================================================================
+           VIEW 2: CLASSROOM GRADEBOOK & COHORT ROSTER
+           =================================================================== -->
+      <section id="roster-panel" class="view-panel" role="tabpanel" aria-labelledby="tab-roster">
+        
+        <!-- Cohort Statistical Metrics Banner -->
+        <div class="roster-stats-banner">
+          <div class="roster-stat-card">
+            <div class="label">Total Students</div>
+            <div class="val" id="cohort-count">0</div>
+          </div>
+          <div class="roster-stat-card">
+            <div class="label">Class Average</div>
+            <div class="val" id="cohort-avg">0.0%</div>
+          </div>
+          <div class="roster-stat-card">
+            <div class="label">Class Median</div>
+            <div class="val" id="cohort-median">0.0%</div>
+          </div>
+          <div class="roster-stat-card">
+            <div class="label">Pass Rate</div>
+            <div class="val" id="cohort-pass-rate">0.0%</div>
+          </div>
+          <div class="roster-stat-card">
+            <div class="label">Top Performer</div>
+            <div class="val" id="cohort-top-scorer" style="font-size: 1.15rem; line-height: 1.3;">-</div>
+          </div>
+        </div>
+
+        <!-- Grade Distribution Histogram Card -->
+        <div class="card" style="margin-bottom: 1.5rem;">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">📈 Cohort Grade Distribution Histogram</h3>
+              <p class="card-subtitle">Visual breakdown of student performance across all grade tiers</p>
+            </div>
+          </div>
+          <div class="histogram-container" id="histogram-bars">
+            <!-- Histogram bars rendered dynamically -->
+          </div>
+        </div>
+
+        <!-- Classroom Table & Management Card -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">👥 Student Roster & Gradebook</h3>
+              <p class="card-subtitle">Manage class records, view ranks, and batch generate report cards</p>
+            </div>
+            
+            <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+              <input type="text" id="roster-search-input" class="form-control" style="width: 220px;" placeholder="🔍 Search student or roll...">
+              <button type="button" class="btn btn-outline btn-sm" id="import-csv-btn">
+                📂 Import CSV
+              </button>
+              <button type="button" class="btn btn-outline btn-sm" id="export-csv-btn">
+                📊 Export CSV
+              </button>
+              <button type="button" class="btn btn-outline btn-sm" id="batch-print-btn">
+                🖨️ Batch Print All Cards
+              </button>
+              <button type="button" class="btn btn-primary btn-sm" id="add-student-roster-btn">
+                ➕ Add Student
+              </button>
+            </div>
+          </div>
+
+          <div class="table-responsive">
+            <table class="roster-table">
+              <thead>
+                <tr>
+                  <th style="width: 8%; text-align: center;">Rank</th>
+                  <th style="width: 28%;">Student Full Name</th>
+                  <th style="width: 18%;">Roll Number</th>
+                  <th style="width: 12%; text-align: center;">Percentage</th>
+                  <th style="width: 10%; text-align: center;">Grade</th>
+                  <th style="width: 12%; text-align: center;">Status</th>
+                  <th style="width: 12%; text-align: right;">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="roster-table-body">
+                <!-- Populated dynamically -->
+              </tbody>
+            </table>
+          </div>
+
+        </div>
+
+      </section>
+
+
+      <!-- ===================================================================
+           VIEW 3: OFFICIAL REPORT CARD SHEET (Multi-Template & Anti-Tamper)
+           =================================================================== -->
+      <section id="report-card-panel" class="view-panel" role="tabpanel" aria-labelledby="tab-report">
+        
+        <!-- Report Card Customization & Actions Toolbar -->
+        <div class="preset-toolbar no-print" style="margin-bottom: 1.5rem;">
+          <div class="preset-group">
+            <button type="button" class="btn btn-outline" id="rc-back-btn">
+              ← Edit Marks
+            </button>
+            
+            <!-- Template Selector -->
+            <label style="font-size: 0.8rem; font-weight: 700; margin-left: 0.5rem;">Template:</label>
+            <select id="template-select-dropdown" class="form-control" style="width: auto; padding: 0.35rem 0.65rem; font-size: 0.8rem;">
+              <option value="ivy">🏛️ Ivy Prestige (Classic Navy/Gold)</option>
+              <option value="modern">🏢 Modern Executive (Minimalist)</option>
+              <option value="stem">🔬 STEM Apex (Tech Accent)</option>
+            </select>
+
+            <!-- Remarks Tone Selector -->
+            <label style="font-size: 0.8rem; font-weight: 700; margin-left: 0.5rem;">Comment Tone:</label>
+            <select id="remarks-tone-dropdown" class="form-control" style="width: auto; padding: 0.35rem 0.65rem; font-size: 0.8rem;">
+              <option value="balanced">Balanced & Constructive</option>
+              <option value="encouraging">Encouraging & Inspiring</option>
+              <option value="rigorous">Rigorous Academic</option>
+            </select>
+          </div>
+
+          <div class="preset-group">
+            <button type="button" class="btn btn-outline btn-sm" id="open-teacher-sig-btn">
+              ✍️ Teacher Signature
+            </button>
+            <button type="button" class="btn btn-outline btn-sm" id="open-principal-sig-btn">
+              ✍️ Principal Signature
+            </button>
+            <button type="button" class="btn btn-outline btn-sm" id="rc-copy-btn">
+              📋 Copy Summary
+            </button>
+            <button type="button" class="btn btn-outline btn-sm" id="rc-export-json-btn">
+              💾 JSON Backup
+            </button>
+            <button type="button" class="btn btn-primary btn-sm" id="rc-print-btn">
+              🖨️ Print / Save as PDF
+            </button>
+          </div>
+        </div>
+
+        <!-- The Report Card Certificate -->
+        <div class="report-card-wrapper tpl-ivy" id="printable-report-card">
+          
+          <!-- Header -->
+          <div class="rc-header">
+            <div class="rc-school-emblem">🏛️</div>
+            <h2 class="rc-school-name" id="rc-disp-school">Apex International Academy</h2>
+            <div class="rc-school-motto" id="rc-disp-motto">Excellence in Knowledge & Character</div>
+            <p class="rc-card-subtitle">Official Student Academic Performance & Grade Report</p>
+            <div class="rc-term-badge" id="rc-disp-term">Fall Semester Final Examination</div>
+          </div>
+
+          <!-- Student Bio Grid -->
+          <div class="rc-bio-grid">
+            <div class="rc-bio-item">
+              <span class="rc-bio-label">Student Name</span>
+              <span class="rc-bio-val" id="rc-disp-name">-</span>
+            </div>
+            <div class="rc-bio-item">
+              <span class="rc-bio-label">Roll / Candidate ID</span>
+              <span class="rc-bio-val" id="rc-disp-roll">-</span>
+            </div>
+            <div class="rc-bio-item">
+              <span class="rc-bio-label">Class / Cohort</span>
+              <span class="rc-bio-val" id="rc-disp-class">-</span>
+            </div>
+            <div class="rc-bio-item">
+              <span class="rc-bio-label">Attendance Record</span>
+              <span class="rc-bio-val" id="rc-disp-attendance">95 / 100 Days (95%)</span>
+            </div>
+          </div>
+
+          <!-- Academic Marks Table -->
+          <table class="rc-table">
+            <thead>
+              <tr>
+                <th style="width: 7%; text-align: center;">#</th>
+                <th style="width: 40%;">Subject Course Description</th>
+                <th style="width: 13%; text-align: center;">Max Marks</th>
+                <th style="width: 14%; text-align: center;">Marks Obtained</th>
+                <th style="width: 13%; text-align: center;">Percentage</th>
+                <th style="width: 13%; text-align: center;">Grade</th>
+              </tr>
+            </thead>
+            <tbody id="rc-table-body">
+              <!-- Dynamically populated -->
+            </tbody>
+            <tfoot>
+              <tr class="rc-table-total-row">
+                <td colspan="2" style="text-align: right; padding-right: 1.5rem;">GRAND TOTAL:</td>
+                <td style="text-align: center;" id="rc-total-max">0</td>
+                <td style="text-align: center;" id="rc-total-obtained">0</td>
+                <td style="text-align: center;" id="rc-total-percentage">0.00%</td>
+                <td style="text-align: center;" id="rc-total-grade">-</td>
+              </tr>
+            </tfoot>
+          </table>
+
+          <!-- Performance Metric Tiles -->
+          <div class="rc-summary-strip">
+            <div class="rc-summary-card">
+              <div class="label">Overall Percentage</div>
+              <div class="val" id="rc-summary-pct" style="color: var(--primary-600);">0.00%</div>
+            </div>
+            <div class="rc-summary-card">
+              <div class="label">Weighted GPA</div>
+              <div class="val" id="rc-summary-gpa">0.00</div>
+            </div>
+            <div class="rc-summary-card">
+              <div class="label">Cumulative Grade</div>
+              <div class="val" id="rc-summary-grade">-</div>
+            </div>
+            <div class="rc-summary-card">
+              <div class="label">Final Academic Result</div>
+              <div class="val" id="rc-summary-status" style="font-size: 1.1rem;">PASSED</div>
+            </div>
+          </div>
+
+          <!-- Challenge Insights Section on Report Card -->
+          <div class="rc-challenge-section">
+            <div class="rc-insight-card strongest">
+              <div class="rc-insight-title">
+                <span>🌟</span> Highest Proficiency (Strongest Subject)
+              </div>
+              <div class="rc-insight-subject" id="rc-strongest-sub">-</div>
+              <p class="rc-insight-text" id="rc-strongest-text">-</p>
+            </div>
+
+            <div class="rc-insight-card weakest">
+              <div class="rc-insight-title">
+                <span>🎯</span> Priority Growth Area (Weakest Subject)
+              </div>
+              <div class="rc-insight-subject" id="rc-weakest-sub">-</div>
+              <p class="rc-insight-text" id="rc-weakest-text">-</p>
+            </div>
+          </div>
+
+          <!-- Teacher Remarks Box -->
+          <div class="rc-remarks-box">
+            <div class="rc-remarks-title">Faculty Evaluative Assessment:</div>
+            <p class="rc-remarks-text" id="rc-teacher-remarks">
+              "Demonstrates commendable understanding and consistent academic ethics."
+            </p>
+          </div>
+
+          <!-- Official Signatures & Anti-Tamper Verification Footer -->
+          <div class="rc-footer-area">
+            <!-- Dynamic Anti-Tamper QR Code -->
+            <div class="rc-qr-stamp">
+              <div class="rc-qr-code-svg" id="rc-qr-container">
+                <!-- Injected QR SVG -->
+              </div>
+              <div class="rc-qr-verif-code" id="rc-verif-code">VERIFY-XXXX</div>
+            </div>
+
+            <!-- Signature Lines -->
+            <div class="rc-signatures">
+              <div>
+                <div id="rc-teacher-sig-slot"></div>
+                <div class="rc-sig-line"></div>
+                <div class="rc-sig-label">Class Faculty</div>
+                <div class="rc-sig-name" id="rc-teacher-name-disp">Prof. Marcus Holloway</div>
+              </div>
+              <div>
+                <div id="rc-principal-sig-slot"></div>
+                <div class="rc-sig-line"></div>
+                <div class="rc-sig-label">Principal / Dean</div>
+                <div class="rc-sig-name" id="rc-principal-name-disp">Dr. Evelyn Vance, Ph.D.</div>
+              </div>
+              <div>
+                <div style="height: 45px;"></div>
+                <div class="rc-sig-line"></div>
+                <div class="rc-sig-label">Parent / Guardian Signature</div>
+                <div class="rc-sig-name" id="rc-disp-date">November 14, 2026</div>
+              </div>
+            </div>
+          </div>
+
+        </div>
+
+      </section>
+
+
+      <!-- ===================================================================
+           VIEW 4: EDUCATIONAL LEARNING LAB & ARCHITECTURAL GUIDE
+           =================================================================== -->
+      <section id="learning-panel" class="view-panel" role="tabpanel" aria-labelledby="tab-learn">
+        <div style="max-width: 900px; margin: 0 auto;">
+          
+          <div style="margin-bottom: 2rem; text-align: center;">
+            <h2 style="font-size: 1.8rem; font-weight: 800; margin-bottom: 0.5rem;">
+              🎓 Educational Engineering & AI Prompting Guide
+            </h2>
+            <p style="color: var(--text-muted); font-size: 0.95rem;">
+              Direct pedagogical alignment with the project learning objectives and real-world system architecture.
+            </p>
+          </div>
+
+          <!-- Pillar 1 -->
+          <div class="learn-card">
+            <span class="learn-tag">Pillar 1</span>
+            <h3 style="font-size: 1.2rem; font-weight: 700; margin-bottom: 0.5rem;">
+              1. Writing Detailed Prompts for AI Coding Tools
+            </h3>
+            <p style="color: var(--text-muted); margin-bottom: 0.85rem;">
+              Vague prompts produce toy applications. Enterprise-grade prompts enforce type safety, mathematical edge cases, and separation of concerns.
+            </p>
+            <div class="code-snippet">
+Master Prompt Blueprint:
+"Architect a production-grade Student Grade & Report Card platform:
+1. Module 1 (calculator.js): Support weighted GPAs, configurable grading scales
+   (US 4.0, CBSE 10-point, UK Honours), and cohort analytics (mean, median, histogram).
+2. Module 2 (validator.js): Defensive parser handling CSV rosters and numerical bounds.
+3. Module 3 (Challenge Feature): O(N) detection of strongest & weakest subjects,
+   computing score deficits and tailored 30-min recovery action plans.
+4. Export: Printable single-page official academic report cards with QR verification."
+            </div>
+          </div>
+
+          <!-- Pillar 2 -->
+          <div class="learn-card">
+            <span class="learn-tag">Pillar 2</span>
+            <h3 style="font-size: 1.2rem; font-weight: 700; margin-bottom: 0.5rem;">
+              2. Validating Inputs & Defensive Error Handling
+            </h3>
+            <p style="color: var(--text-muted); margin-bottom: 0.85rem;">
+              How this application safeguards against invalid data:
+            </p>
+            <ul style="padding-left: 1.5rem; color: var(--text-muted); line-height: 1.8; font-size: 0.875rem;">
+              <li><strong>Zero-Division Guard:</strong> Evaluates <code>(obtained / max) * 100</code> only when <code>max &gt; 0</code>; defaults to 0 otherwise.</li>
+              <li><strong>Boundary Enforcements:</strong> Rejects negative marks (<code>obtained &lt; 0</code>) and impossible scores (<code>obtained &gt; max</code>).</li>
+              <li><strong>Duplicate Detection:</strong> Uses a <code>Map</code> to ensure no subject name is duplicated within a single report.</li>
+              <li><strong>CSV Schema Validation:</strong> Validates header columns and parses comma-separated entries safely.</li>
+            </ul>
+          </div>
+
+          <!-- Pillar 3 -->
+          <div class="learn-card">
+            <span class="learn-tag">Pillar 3</span>
+            <h3 style="font-size: 1.2rem; font-weight: 700; margin-bottom: 0.5rem;">
+              3. Implementing Conditions, Loops, Functions & Calculations
+            </h3>
+            <div class="code-snippet">
+// Weighted Cumulative GPA Calculation
+function calculateWeightedGPA(evaluatedSubjects) {
+  let totalPoints = 0;
+  let totalCredits = 0;
+  for (const s of evaluatedSubjects) {
+    totalPoints += s.gpa * s.credits;
+    totalCredits += s.credits;
+  }
+  return totalCredits &gt; 0 ? (totalPoints / totalCredits) : 0.0;
+}
+            </div>
+          </div>
+
+          <!-- Pillar 4: Challenge Breakdown -->
+          <div class="learn-card">
+            <span class="learn-tag" style="background: var(--warning-bg); color: var(--warning-text);">Challenge Deep Dive</span>
+            <h3 style="font-size: 1.2rem; font-weight: 700; margin-bottom: 0.5rem;">
+              4. Challenge Feature: Strongest & Weakest Diagnostics
+            </h3>
+            <p style="color: var(--text-muted); margin-bottom: 0.85rem;">
+              Beyond identifying highest and lowest marks, this real-world implementation computes:
+            </p>
+            <ul style="padding-left: 1.5rem; color: var(--text-muted); line-height: 1.8; font-size: 0.875rem;">
+              <li><strong>Target Deficit:</strong> Exact percentage needed to cross into the next letter grade tier.</li>
+              <li><strong>Personal Mean Deviation ($\Delta$):</strong> Compares subject scores against the student's personal overall percentage.</li>
+              <li><strong>Multi-Subject Ties:</strong> Correctly recognizes when multiple subjects tie for top or bottom positions.</li>
+            </ul>
+          </div>
+
+        </div>
+      </section>
+
+    </div>
+  </main>
+
+  <!-- =========================================================================
+       MODAL 1: INSTITUTION & GRADING SETTINGS
+       ========================================================================= -->
+  <div class="modal-backdrop" id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="cfg-title">
+    <div class="modal-window">
+      <div class="modal-header">
+        <h3 class="card-title" id="cfg-title">⚙️ Institution & Academic Configuration</h3>
+        <button type="button" class="btn btn-outline btn-sm" id="close-settings-modal-btn">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid-2">
+          <div class="form-group">
+            <label class="form-label" for="cfg-school-name">School / University Name</label>
+            <input type="text" id="cfg-school-name" class="form-control" value="Apex International Academy">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="cfg-school-motto">Institution Motto</label>
+            <input type="text" id="cfg-school-motto" class="form-control" value="Excellence in Knowledge & Character">
+          </div>
+        </div>
+
+        <div class="form-grid-2" style="margin-top: 0.85rem;">
+          <div class="form-group">
+            <label class="form-label" for="cfg-class-name">Class / Cohort Name</label>
+            <input type="text" id="cfg-class-name" class="form-control" value="Grade 11 - STEM Cohort">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="cfg-term">Academic Term</label>
+            <input type="text" id="cfg-term" class="form-control" value="Fall Semester Final Examination">
+          </div>
+        </div>
+
+        <div class="form-grid-2" style="margin-top: 0.85rem;">
+          <div class="form-group">
+            <label class="form-label" for="cfg-teacher-name">Class Faculty Name</label>
+            <input type="text" id="cfg-teacher-name" class="form-control" value="Prof. Marcus Holloway">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="cfg-principal-name">Principal / Dean Name</label>
+            <input type="text" id="cfg-principal-name" class="form-control" value="Dr. Evelyn Vance, Ph.D.">
+          </div>
+        </div>
+
+        <div class="form-grid-2" style="margin-top: 0.85rem;">
+          <div class="form-group">
+            <label class="form-label" for="cfg-grading-system">Grading Scale System</label>
+            <select id="cfg-grading-system" class="form-control">
+              <option value="standard">Standard 7-Tier (A+ to F)</option>
+              <option value="us">US Standard 4.0 GPA (A, A-, B+, etc.)</option>
+              <option value="cbse">CBSE / 10-Point CGPA (A1 to E)</option>
+              <option value="uk">UK Honours (1st, 2:1, 2:2, 3rd, Fail)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="cfg-pass-threshold">Minimum Passing Threshold (%)</label>
+            <input type="number" id="cfg-pass-threshold" class="form-control" min="30" max="60" value="40">
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer" style="justify-content: space-between;">
+        <button type="button" class="btn btn-danger-outline btn-sm" id="reset-demo-class-btn">
+          🔄 Reset to Sample Data
+        </button>
+        <button type="button" class="btn btn-primary" id="save-settings-btn">
+          Save Configuration
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================================
+       MODAL 2: DIGITAL SIGNATURE PAD
+       ========================================================================= -->
+  <div class="modal-backdrop" id="signature-modal" role="dialog" aria-modal="true" aria-labelledby="sig-modal-title">
+    <div class="modal-window" style="max-width: 480px;">
+      <div class="modal-header">
+        <h3 class="card-title" id="sig-modal-title">Draw Digital Signature</h3>
+        <button type="button" class="btn btn-outline btn-sm" id="close-sig-modal-btn">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 0.65rem;">
+          Use your mouse, trackpad, or finger to sign in the box below.
+        </p>
+        <canvas id="signature-canvas" class="signature-pad-canvas" width="430" height="140"></canvas>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline" id="clear-sig-pad-btn">
+          Clear Pad
+        </button>
+        <button type="button" class="btn btn-primary" id="apply-sig-btn">
+          Apply Signature
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Application Scripts -->
+  <script src="js/qrcode.js"></script>
+  <script src="js/calculator.js"></script>
+  <script src="js/validator.js"></script>
+  <script src="js/storage.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
