@@ -1591,6 +1591,98 @@ body {
 }
 
 /* ==========================================================================
+   EMAIL DELIVERY CENTER & LIVE INBOX VIEWER
+   ========================================================================== */
+.inbox-counter-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  background: var(--danger-primary);
+  color: #ffffff;
+  font-size: 0.65rem;
+  font-weight: 800;
+  min-width: 17px;
+  height: 17px;
+  border-radius: 9999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  box-shadow: 0 2px 4px rgba(239, 68, 68, 0.4);
+}
+
+.inbox-item-row {
+  padding: 0.85rem 1rem;
+  border-bottom: 1px solid var(--border-color);
+  cursor: pointer;
+  transition: var(--transition);
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.inbox-item-row:hover {
+  background: var(--bg-card);
+}
+
+.inbox-item-row.active {
+  background: var(--bg-card);
+  border-left: 3px solid var(--primary-600);
+}
+
+.inbox-item-subject {
+  font-size: 0.825rem;
+  font-weight: 700;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.inbox-item-meta {
+  font-size: 0.725rem;
+  color: var(--text-muted);
+  display: flex;
+  justify-content: space-between;
+}
+
+.inbox-item-badge {
+  display: inline-block;
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 0.1rem 0.4rem;
+  border-radius: 4px;
+  text-transform: uppercase;
+}
+
+.badge-managed { background: #e0e7ff; color: #4338ca; }
+.badge-emailjs { background: #fef3c7; color: #92400e; }
+.badge-resend  { background: #ecfdf5; color: #065f46; }
+
+.email-content-rendered {
+  padding: 1rem;
+  font-family: var(--font-sans);
+}
+
+.copy-otp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.3rem 0.65rem;
+  background: var(--primary-50);
+  color: var(--primary-600);
+  border-radius: var(--radius-sm);
+  font-size: 0.775rem;
+  font-weight: 700;
+  cursor: pointer;
+  border: 1px solid var(--primary-100);
+}
+
+.copy-otp-chip:hover {
+  background: var(--primary-100);
+}
+
+/* ==========================================================================
    PRINT MEDIA STYLESHEET (Single & Batch Clean 1-Page Report Card Export)
    ========================================================================== */
 @media print {

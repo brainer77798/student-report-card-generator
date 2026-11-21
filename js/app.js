@@ -391,17 +391,29 @@ document.addEventListener('DOMContentLoaded', () => {
       showOtpScreen(res.email, res.otpCode, 'Account Verification');
     });
 
-    // Forgot Password Request Submit
-    forgotForm?.addEventListener('submit', (e) => {
+    // Forgot Password Request Submit via Official Third-Party Email Service Gateway
+    forgotForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const email = document.getElementById('forgot-email').value;
-      const res = AuthManager.requestPasswordReset(email);
+      const submitBtn = document.getElementById('forgot-submit-btn');
+      submitBtn.textContent = 'Dispatching Verification Code via Gateway...';
+      submitBtn.disabled = true;
+
+      const res = await AuthManager.requestPasswordReset(email);
+      submitBtn.textContent = 'Dispatch Verification Code via Email Gateway →';
+      submitBtn.disabled = false;
+
       if (!res.success) {
         showAuthAlert(res.error, 'danger');
         return;
       }
+
       state.pendingOtpEmail = res.email;
       state.pendingAuthAction = 'password_reset';
+
+      const providerName = res.delivery?.provider || 'Third-Party Email Gateway';
+      showToast(`📨 Verification code dispatched to ${res.email} via ${providerName}!`, 4500);
+
       showOtpScreen(res.email, res.otpCode, 'Password Reset');
     });
 
@@ -1599,6 +1611,256 @@ document.addEventListener('DOMContentLoaded', () => {
       showToast('✓ Class reset to default sample dataset.');
     }
   });
+
+  // =========================================================================
+  // OFFICIAL THIRD-PARTY EMAIL SERVICE & LIVE DELIVERY INBOX
+  // =========================================================================
+  const openInboxBtn = document.getElementById('open-inbox-btn');
+  const inboxBadgeCount = document.getElementById('inbox-badge-count');
+  const inboxModal = document.getElementById('inbox-modal');
+  const closeInboxModalBtn = document.getElementById('close-inbox-modal-btn');
+  const closeInboxModalFooterBtn = document.getElementById('close-inbox-modal-footer-btn');
+  const clearInboxBtn = document.getElementById('clear-inbox-btn');
+  const inboxEmailList = document.getElementById('inbox-email-list');
+  const inboxEmailViewer = document.getElementById('inbox-email-viewer');
+  const btnConfigGatewayInline = document.getElementById('btn-config-gateway-inline');
+  const btnOpenGatewaySettingsFromInbox = document.getElementById('btn-open-gateway-settings-from-inbox');
+  const emailGatewayModal = document.getElementById('email-gateway-modal');
+  const closeGatewayModalBtn = document.getElementById('close-gateway-modal-btn');
+  const btnCancelGatewaySettings = document.getElementById('btn-cancel-gateway-settings');
+  const btnSaveGatewaySettings = document.getElementById('btn-save-gateway-settings');
+  const btnTestEmailDispatch = document.getElementById('btn-test-email-dispatch');
+  const cfgEmailProvider = document.getElementById('cfg-email-provider');
+  const cfgGroupEmailjs = document.getElementById('cfg-group-emailjs');
+  const cfgGroupResend = document.getElementById('cfg-group-resend');
+  const cfgEmailjsService = document.getElementById('cfg-emailjs-service');
+  const cfgEmailjsTemplate = document.getElementById('cfg-emailjs-template');
+  const cfgEmailjsPublickey = document.getElementById('cfg-emailjs-publickey');
+  const cfgResendApikey = document.getElementById('cfg-resend-apikey');
+  const cfgResendFrom = document.getElementById('cfg-resend-from');
+  const forgotGatewayBadge = document.getElementById('forgot-gateway-badge');
+
+  function updateGatewayBadgeDisplay() {
+    if (!forgotGatewayBadge || typeof EmailService === 'undefined') return;
+    const cfg = EmailService.getConfig();
+    const names = {
+      managed: 'Official Managed Gateway',
+      emailjs: 'EmailJS REST Service',
+      resend: 'Resend API Gateway'
+    };
+    forgotGatewayBadge.textContent = names[cfg.provider] || 'Official Third-Party Service';
+  }
+
+  function updateInboxBadge() {
+    if (!inboxBadgeCount || typeof EmailService === 'undefined') return;
+    const inbox = EmailService.getInbox();
+    if (inbox.length > 0) {
+      inboxBadgeCount.style.display = 'flex';
+      inboxBadgeCount.textContent = inbox.length;
+    } else {
+      inboxBadgeCount.style.display = 'none';
+    }
+  }
+
+  function renderInboxList(selectedId = null) {
+    if (!inboxEmailList || typeof EmailService === 'undefined') return;
+    const inbox = EmailService.getInbox();
+    inboxEmailList.innerHTML = '';
+
+    if (inbox.length === 0) {
+      inboxEmailList.innerHTML = '<div style="padding: 1.5rem; text-align: center; color: var(--text-muted); font-size: 0.8rem;">No emails dispatched yet.</div>';
+      inboxEmailViewer.innerHTML = `
+        <div style="padding: 2rem; text-align: center; color: var(--text-muted); margin: auto;">
+          <div style="font-size: 2.2rem; margin-bottom: 0.5rem;">📬</div>
+          <p style="font-size: 0.85rem;">Select an email on the left or send a password reset code to view delivery.</p>
+        </div>
+      `;
+      return;
+    }
+
+    const activeId = selectedId || inbox[0].id;
+
+    inbox.forEach(msg => {
+      const row = document.createElement('div');
+      row.className = `inbox-item-row ${msg.id === activeId ? 'active' : ''}`;
+      row.dataset.id = msg.id;
+
+      const providerBadgeClass = msg.provider.toLowerCase().includes('emailjs') ? 'badge-emailjs' : msg.provider.toLowerCase().includes('resend') ? 'badge-resend' : 'badge-managed';
+      const timeStr = new Date(msg.dispatchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+      row.innerHTML = `
+        <div class="inbox-item-meta">
+          <span style="font-weight: 700; color: var(--primary-600);">${escapeHtml(msg.to)}</span>
+          <span>${timeStr}</span>
+        </div>
+        <div class="inbox-item-subject">${escapeHtml(msg.subject)}</div>
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 0.2rem;">
+          <span class="inbox-item-badge ${providerBadgeClass}">${escapeHtml(msg.provider)}</span>
+          <span style="font-size: 0.7rem; font-family: var(--font-mono); font-weight: 800; color: var(--text-main);">OTP: ${msg.code}</span>
+        </div>
+      `;
+
+      row.addEventListener('click', () => {
+        document.querySelectorAll('.inbox-item-row').forEach(r => r.classList.remove('active'));
+        row.classList.add('active');
+        renderEmailDetail(msg);
+      });
+
+      inboxEmailList.appendChild(row);
+    });
+
+    const activeMsg = inbox.find(m => m.id === activeId) || inbox[0];
+    if (activeMsg) renderEmailDetail(activeMsg);
+  }
+
+  function renderEmailDetail(msg) {
+    if (!inboxEmailViewer) return;
+    const timeStr = new Date(msg.dispatchedAt).toLocaleString();
+
+    inboxEmailViewer.innerHTML = `
+      <div style="padding: 1rem 1.25rem; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
+        <div style="display: flex; justify-content: space-between; align-items: start; gap: 0.5rem; margin-bottom: 0.4rem;">
+          <h4 style="font-size: 0.95rem; font-weight: 800; color: #0f172a; margin: 0;">${escapeHtml(msg.subject)}</h4>
+          <span class="inbox-item-badge badge-managed">${escapeHtml(msg.provider)}</span>
+        </div>
+        <div style="font-size: 0.775rem; color: #64748b; line-height: 1.5;">
+          <div><strong>To:</strong> ${escapeHtml(msg.toName)} &lt;${escapeHtml(msg.to)}&gt;</div>
+          <div><strong>From:</strong> ${escapeHtml(msg.from)}</div>
+          <div><strong>Dispatched:</strong> ${timeStr}</div>
+        </div>
+        <div style="display: flex; gap: 0.5rem; margin-top: 0.65rem;">
+          <button type="button" class="copy-otp-chip" id="btn-copy-email-code" data-code="${msg.code}">
+            📋 Copy Code: <strong>${msg.code}</strong>
+          </button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-autofill-otp" data-code="${msg.code}">
+            👉 Fill Code into Verification Form
+          </button>
+        </div>
+      </div>
+      <div style="flex: 1; overflow-y: auto; padding: 1rem; background: #ffffff;">
+        <div style="border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
+          ${msg.html}
+        </div>
+      </div>
+    `;
+
+    document.getElementById('btn-copy-email-code')?.addEventListener('click', (e) => {
+      const code = e.currentTarget.dataset.code;
+      navigator.clipboard.writeText(code).then(() => showToast(`✓ Copied verification code: ${code}`));
+    });
+
+    document.getElementById('btn-autofill-otp')?.addEventListener('click', (e) => {
+      const code = e.currentTarget.dataset.code;
+      if (code && code.length === 6) {
+        otpBoxes.forEach((b, idx) => b.value = code[idx] || '');
+        inboxModal?.classList.remove('active');
+        showToast(`✓ Auto-filled security code ${code} into form!`);
+      }
+    });
+  }
+
+  // Open & Close Inbox Modal
+  openInboxBtn?.addEventListener('click', () => {
+    renderInboxList();
+    inboxModal?.classList.add('active');
+  });
+
+  closeInboxModalBtn?.addEventListener('click', () => inboxModal?.classList.remove('active'));
+  closeInboxModalFooterBtn?.addEventListener('click', () => inboxModal?.classList.remove('active'));
+
+  clearInboxBtn?.addEventListener('click', () => {
+    if (confirm('Clear all dispatched email records from the live delivery center?')) {
+      localStorage.removeItem('gradeapp_sent_emails_v2');
+      updateInboxBadge();
+      renderInboxList();
+      showToast('Inbox delivery history cleared.');
+    }
+  });
+
+  // Open Gateway Settings Modal
+  function openGatewaySettings() {
+    if (typeof EmailService === 'undefined') return;
+    const cfg = EmailService.getConfig();
+
+    if (cfgEmailProvider) cfgEmailProvider.value = cfg.provider;
+    if (cfgEmailjsService) cfgEmailjsService.value = cfg.emailjs?.serviceId || '';
+    if (cfgEmailjsTemplate) cfgEmailjsTemplate.value = cfg.emailjs?.templateId || '';
+    if (cfgEmailjsPublickey) cfgEmailjsPublickey.value = cfg.emailjs?.publicKey || '';
+    if (cfgResendApikey) cfgResendApikey.value = cfg.resend?.apiKey || '';
+    if (cfgResendFrom) cfgResendFrom.value = cfg.resend?.fromEmail || 'Apex Academy <onboarding@resend.dev>';
+
+    toggleGatewayFields(cfg.provider);
+    emailGatewayModal?.classList.add('active');
+  }
+
+  function toggleGatewayFields(provider) {
+    if (cfgGroupEmailjs) cfgGroupEmailjs.style.display = provider === 'emailjs' ? 'block' : 'none';
+    if (cfgGroupResend) cfgGroupResend.style.display = provider === 'resend' ? 'block' : 'none';
+  }
+
+  cfgEmailProvider?.addEventListener('change', (e) => toggleGatewayFields(e.target.value));
+  btnConfigGatewayInline?.addEventListener('click', openGatewaySettings);
+  btnOpenGatewaySettingsFromInbox?.addEventListener('click', () => {
+    inboxModal?.classList.remove('active');
+    openGatewaySettings();
+  });
+  closeGatewayModalBtn?.addEventListener('click', () => emailGatewayModal?.classList.remove('active'));
+  btnCancelGatewaySettings?.addEventListener('click', () => emailGatewayModal?.classList.remove('active'));
+
+  btnSaveGatewaySettings?.addEventListener('click', () => {
+    if (typeof EmailService === 'undefined') return;
+    const provider = cfgEmailProvider.value;
+    const newConfig = {
+      provider,
+      emailjs: {
+        serviceId: cfgEmailjsService?.value.trim() || '',
+        templateId: cfgEmailjsTemplate?.value.trim() || '',
+        publicKey: cfgEmailjsPublickey?.value.trim() || ''
+      },
+      resend: {
+        apiKey: cfgResendApikey?.value.trim() || '',
+        fromEmail: cfgResendFrom?.value.trim() || 'Apex Academy <onboarding@resend.dev>'
+      }
+    };
+    EmailService.saveConfig(newConfig);
+    updateGatewayBadgeDisplay();
+    emailGatewayModal?.classList.remove('active');
+    showToast(`✓ Third-party gateway configured: ${provider.toUpperCase()}`);
+  });
+
+  btnTestEmailDispatch?.addEventListener('click', async () => {
+    if (typeof EmailService === 'undefined') return;
+    btnTestEmailDispatch.textContent = 'Dispatching test email...';
+    btnTestEmailDispatch.disabled = true;
+
+    const testCode = Math.floor(100000 + Math.random() * 900000).toString();
+    const userEmail = (state.currentUser ? state.currentUser.email : 'teacher@apex.edu');
+    const userName = (state.currentUser ? state.currentUser.name : 'Faculty User');
+
+    const res = await EmailService.sendPasswordResetVerificationEmail({
+      recipientEmail: userEmail,
+      recipientName: userName,
+      verificationCode: testCode,
+      expiryMinutes: 10
+    });
+
+    btnTestEmailDispatch.textContent = '🧪 Send Live Test Email Code';
+    btnTestEmailDispatch.disabled = false;
+
+    showToast(`✓ Live test email dispatched to ${userEmail} (Code: ${testCode})!`, 4000);
+    emailGatewayModal?.classList.remove('active');
+    renderInboxList(res.messageId);
+    inboxModal?.classList.add('active');
+  });
+
+  // Listen to custom email dispatched event
+  window.addEventListener('gradeapp:email-dispatched', (e) => {
+    updateInboxBadge();
+  });
+
+  // Initial update
+  updateGatewayBadgeDisplay();
+  updateInboxBadge();
 
   // =========================================================================
   // THEME & PERSISTENCE

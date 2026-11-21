@@ -104,10 +104,12 @@ const AuthManager = require('./js/auth.js');
   assert.strictEqual(newLogin.user.name, 'Dr. Rebecca Shaw');
   console.log('✓ User Sign Up & OTP verification passed.');
 
-  // Test 10: Forgot Password & Self-Service Reset Flow
-  const forgotReq = AuthManager.requestPasswordReset('r.shaw@apex.edu');
+  // Test 10: Forgot Password & Self-Service Reset Flow via Third-Party Email Service
+  const forgotReq = await AuthManager.requestPasswordReset('r.shaw@apex.edu');
   assert.strictEqual(forgotReq.success, true);
   assert.ok(forgotReq.otpCode);
+  assert.ok(forgotReq.delivery);
+  assert.strictEqual(forgotReq.delivery.success, true);
 
   const resetRes = await AuthManager.resetPassword('r.shaw@apex.edu', forgotReq.otpCode, 'UpdatedSuperPass2026!');
   assert.strictEqual(resetRes.success, true);
