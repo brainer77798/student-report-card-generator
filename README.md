@@ -21,11 +21,16 @@ Includes the enhanced **Challenge Feature**: automated diagnostics that identify
    - Account registration requires 6-digit numeric OTP verification before activation.
    - Authentic 6-digit input boxes with auto-advancing focus and expiration timeouts.
 
-4. **Self-Service Forgot Password & Reset Flow:**
-   - Automated OTP generation for password recovery.
-   - Instant verification and secure password update.
+4. **Self-Service Forgot Password & Third-Party Email Service:**
+   - Integrates official third-party email providers via **EmailJS REST API** and **Resend API**.
+   - Zero-config **Managed Academic Gateway** with an interactive in-app **Live Delivery Center / Inbox Viewer** modal with unread badges, full HTML responsive email previews, and 1-click OTP auto-fill.
+   - Cryptographically generated 6-digit reset codes with 15-minute expirations and instant password update.
 
-5. **Instant One-Click Demo Access:**
+5. **Multi-Tenant Account Data Sandboxing:**
+   - Every account created operates in a completely isolated, private sandbox (`gradeapp_sandbox_usr_<id/email>`).
+   - Zero cross-account data leakage: User A's tasks, subjects, scores, and class rosters are strictly isolated from User B.
+
+6. **Instant One-Click Demo Access:**
    - 👨‍🏫 **Faculty:** `teacher@apex.edu` / `Password123!` (Prof. Marcus Holloway)
    - 🎓 **Student:** `student@apex.edu` / `Password123!` (Alexander Chen)
    - 🏛️ **Admin:** `admin@apex.edu` / `Password123!` (Dr. Evelyn Vance)
@@ -66,7 +71,12 @@ Choose between 3 distinct layouts:
 - **Teacher Remarks Generator:** Dynamic comment generator with selectable tone (*Balanced & Constructive*, *Encouraging & Inspiring*, or *Rigorous Academic*).
 - **Print & PDF Perfection:** Single-page `@media print` layout and **Batch Print All Cards** mode with automated page breaks.
 
-### 6. Data Portability & Auto-Save
+### 6. Academic Study Tasks & Sandboxed Action Goals
+- **Personalized Study Planner:** Each student and teacher account manages private study objectives and deadlines in the new **Study Tasks & Goals** panel.
+- **1-Click Challenge Diagnostic Conversion:** Click `⚡ Convert to Study Action Task` inside the Weakest Subject diagnostic card to automatically generate a targeted high-priority revision task for that subject.
+- **Task KPI Metrics & Filters:** Real-time counters for Total, Pending, Completed, and High-Priority tasks with quick filtering and search.
+
+### 7. Data Portability & Auto-Save
 - **Local Persistence:** Instant background auto-save to `localStorage` with a live `✓ Auto-Saved` indicator.
 - **CSV Import & Export:** One-click gradebook CSV export and seamless CSV roster import.
 - **JSON Backup:** Full class database download and restoration.
@@ -106,19 +116,20 @@ npm test
 
 ```
 Student Grade Report Generator/
-├── index.html                   # Master Web Application (Studio, Gradebook, Report Card, Auth, Guide)
+├── index.html                   # Master Web Application (Studio, Tasks, Gradebook, Report Card, Auth, Guide)
 ├── css/
-│   └── style.css                # Enterprise stylesheet (Auth, 3 templates, dark mode, print, histogram)
+│   └── style.css                # Enterprise stylesheet (Auth, Tasks, 3 templates, dark mode, print, histogram)
 ├── js/
 │   ├── auth.js                  # SHA-256 cryptographic auth, RBAC, 6-digit OTP, password reset
+│   ├── emailService.js          # Third-party email gateways (EmailJS, Resend, Managed) & Live Inbox Center
 │   ├── calculator.js            # Grading scales, weighted GPA, cohort analytics, Challenge diagnostics
 │   ├── validator.js             # Defensive input bounds, string sanitization, and CSV parser
-│   ├── storage.js               # LocalStorage management, default cohorts, and CSV export
+│   ├── storage.js               # Multi-tenant account sandboxing, tasks CRUD, and CSV utilities
 │   ├── qrcode.js                # Lightweight zero-dependency QR Code SVG generator
-│   └── app.js                   # Main application controller, signature pad, and live reactivity
+│   └── app.js                   # Application controller, tasks engine, signature pad, and live reactivity
 ├── grade_generator.py           # Python CLI companion with ASCII cards & cohort summaries
 ├── test_grade_generator.py      # Python unittest suite
-├── test_grade_calculator.js     # JavaScript test suite (10 test categories including auth)
+├── test_grade_calculator.js     # JavaScript test suite (11 test suites including sandboxing & auth)
 ├── package.json                 # npm scripts (start, test, cli)
 ├── LEARNING_GUIDE.md            # Comprehensive educational breakdown & prompt engineering guide
 └── README.md                    # Project documentation (this file)

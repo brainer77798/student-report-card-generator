@@ -87,3 +87,30 @@ Rather than just printing the max and min numbers, the real-world challenge impl
 ## 5. Security & Verification: Client-Side QR Code Generation
 
 To ensure academic certificates cannot be easily forged, this project generates a unique verification hash (e.g., `REP-2026-X892`) and renders a live, scannable QR Code SVG directly in the browser via `js/qrcode.js` without relying on any external network API.
+
+---
+
+## 6. Official Third-Party Email Dispatch & Live Delivery Gateways
+
+In real-world applications, password reset verification codes are dispatched over an official third-party email provider:
+
+### Supported Gateways (`js/emailService.js`):
+1. **EmailJS REST API:** Client-side HTTP POST to `https://api.emailjs.com/api/v1.0/email/send` using service, template, and public API keys without external SDK overhead.
+2. **Resend API:** Direct bearer token dispatch to `https://api.resend.com/emails`.
+3. **Managed Academic Gateway:** Built-in zero-config delivery gateway that tracks delivery history and displays an in-app **Live Delivery Center / Inbox Viewer** modal with real-time OTP autofill and security inspections.
+
+---
+
+## 7. Multi-Tenant Account Sandboxing & Isolated Academic Tasks
+
+A major vulnerability in naive web apps is shared global state where all accounts see each other's data. This project implements strict enterprise multi-tenancy:
+
+### Multi-Tenant Architecture (`js/storage.js`):
+- **User Sandbox Keys:** Normalized storage keys (`gradeapp_sandbox_usr_<id/email>`) ensure complete isolation.
+- **Role-Aware Initialization:**
+  - **Students:** Provisioned with their private student studio, enrolled subjects, and study tasks.
+  - **Faculty:** Provisioned with their classroom gradebook roster, cohort statistics, and grading deadlines.
+- **Academic Tasks & Action Goals Planner:**
+  - Dedicated personal study planner integrated directly into their account sandbox.
+  - 1-click diagnostic conversion: convert weakest subject challenge insights directly into targeted study tasks.
+  - Zero cross-account leakage: User A's tasks and scores are mathematically inaccessible to User B.

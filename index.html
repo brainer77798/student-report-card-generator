@@ -807,8 +807,39 @@ function calculateWeightedGPA(evaluatedSubjects) {
             </p>
             <ul style="padding-left: 1.5rem; color: var(--text-muted); line-height: 1.8; font-size: 0.875rem;">
               <li><strong>Target Deficit:</strong> Exact percentage needed to cross into the next letter grade tier.</li>
-              <li><strong>Personal Mean Deviation ($\Delta$):</strong> Compares subject scores against the student's personal overall percentage.</li>
+              <li><strong>Personal Mean Deviation (&Delta;):</strong> Compares subject scores against the student's personal overall percentage.</li>
               <li><strong>Multi-Subject Ties:</strong> Correctly recognizes when multiple subjects tie for top or bottom positions.</li>
+            </ul>
+          </div>
+
+          <!-- Pillar 5: Multi-Tenant Account Sandboxing -->
+          <div class="learn-card">
+            <span class="learn-tag" style="background: rgba(99, 102, 241, 0.15); color: #6366f1;">Pillar 5</span>
+            <h3 style="font-size: 1.2rem; font-weight: 700; margin-bottom: 0.5rem;">
+              5. Multi-Tenant Account Sandboxing & Task Isolation
+            </h3>
+            <p style="color: var(--text-muted); margin-bottom: 0.85rem;">
+              Naive apps leak data across accounts through shared local stores. This system enforces strict user sandboxing:
+            </p>
+            <ul style="padding-left: 1.5rem; color: var(--text-muted); line-height: 1.8; font-size: 0.875rem;">
+              <li><strong>Zero Cross-Account Leakage:</strong> Every user account is sandboxed under <code>gradeapp_sandbox_usr_&lt;id&gt;</code>.</li>
+              <li><strong>Account-Bound Study Tasks:</strong> Users track personal academic goals, homework, and recovery tasks isolated to their login.</li>
+              <li><strong>1-Click Diagnostic Actions:</strong> Directly convert weakest subject insights into account-saved action tasks.</li>
+            </ul>
+          </div>
+
+          <!-- Pillar 6: Third-Party Email Gateway -->
+          <div class="learn-card">
+            <span class="learn-tag" style="background: rgba(16, 185, 129, 0.15); color: #059669;">Pillar 6</span>
+            <h3 style="font-size: 1.2rem; font-weight: 700; margin-bottom: 0.5rem;">
+              6. Official Third-Party Email Verification & Delivery Gateway
+            </h3>
+            <p style="color: var(--text-muted); margin-bottom: 0.85rem;">
+              How password resets and security tokens are dispatched reliably:
+            </p>
+            <ul style="padding-left: 1.5rem; color: var(--text-muted); line-height: 1.8; font-size: 0.875rem;">
+              <li><strong>Multi-Provider Support:</strong> Plug-and-play EmailJS REST API and Resend API.</li>
+              <li><strong>Interactive Live Delivery Center:</strong> Built-in zero-config inbox viewer modal to preview HTML emails and test OTP flows offline.</li>
             </ul>
           </div>
 
