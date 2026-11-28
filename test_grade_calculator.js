@@ -267,5 +267,112 @@ const AuthManager = require('./js/auth.js');
   assert.strictEqual(FormValidator.parseCSVToRoster('a,b,c\n1,2,3').success, false);
   console.log('✓ CSV import/export round trip & formula-injection guard passed.');
 
-  console.log('\nAll 15 Enterprise test suites passed with 100% success!');
+  // Test 16: verification e-mail delivery is real, honest and covers sign-up (regression: sign-up never sent anything)
+  const EmailService16 = require('./js/emailService.js');
+  const realFetch = global.fetch;
+  const calls = [];
+  const mockFetch = (handler) => { global.fetch = async (url, init) => { calls.push({ url, body: JSON.parse(init.body) }); return handler(); }; };
+  const respond = (status, text) => ({ ok: status >= 200 && status < 300, status, text: async () => text });
+  const live = { provider: 'emailjs', emailjs: { serviceId: 'service_x', templateId: 'template_y', publicKey: 'pub_z' } };
+
+  try {
+    // demo mode: nothing is e-mailed and the result says so
+    EmailService16.saveConfig({ provider: 'managed' });
+    const demoSignup = await AuthManager.signUp({ name: 'Demo Dan', email: 'dan@school.edu', password: 'SecurePassword123!', role: 'faculty' });
+    assert.strictEqual(demoSignup.success, true);
+    assert.strictEqual(demoSignup.delivery.mode, 'demo');
+    assert.strictEqual(demoSignup.delivery.delivered, false);
+    assert.strictEqual(calls.length, 0, 'demo mode must not call any network API');
+    const verifyHtml = EmailService16.generatePasswordResetEmailHTML({ recipientEmail: 'a@b.co', verificationCode: '123456', purpose: 'email_verification' });
+    assert.ok(/verify/i.test(verifyHtml));
+    assert.ok(!/reset the password/i.test(verifyHtml));
+
+    // live: sign-up now really dispatches, with the recipient and code in the EmailJS payload
+    EmailService16.saveConfig(live);
+    mockFetch(() => respond(200, 'OK'));
+    const liveSignup = await AuthManager.signUp({ name: 'Live Lia', email: 'lia@school.edu', password: 'SecurePassword123!', role: 'student' });
+    assert.strictEqual(liveSignup.delivery.delivered, true);
+    assert.strictEqual(liveSignup.delivery.mode, 'live');
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0].url, 'https://api.emailjs.com/api/v1.0/email/send');
+    assert.deepStrictEqual([calls[0].body.service_id, calls[0].body.template_id, calls[0].body.user_id], ['service_x', 'template_y', 'pub_z']);
+    const sent = calls[0].body.template_params;
+    assert.strictEqual(sent.to_email, 'lia@school.edu');
+    assert.strictEqual(sent.email, 'lia@school.edu');
+    assert.strictEqual(sent.verification_code, liveSignup.otpCode);
+    assert.strictEqual(sent.passcode, liveSignup.otpCode);
+    assert.ok(sent.message.includes(liveSignup.otpCode));
+    assert.ok(/verify/i.test(sent.html));
+    // a delivered code is not kept in the browser inbox
+    const kept = EmailService16.getInbox()[0];
+    assert.strictEqual(kept.status, 'delivered');
+    assert.strictEqual(kept.code, '');
+    assert.ok(!kept.html.includes(liveSignup.otpCode));
+    // and that code verifies the account
+    assert.strictEqual(AuthManager.confirmEmailVerification('lia@school.edu', liveSignup.otpCode).success, true);
+
+    // failures are reported with an actionable reason (and never claimed as delivered)
+    const failures = [
+      [() => respond(422, 'The recipients address is empty'), /To Email.*\{\{to_email\}\}/],
+      [() => respond(400, 'The Public Key is invalid'), /Public Key/],
+      [() => respond(400, 'The Service ID not found'), /Service ID or Template ID/],
+      [() => respond(412, 'Gmail_API: Invalid grant'), /Reconnect/],
+      [() => respond(403, 'forbidden'), /403/],
+      [() => { throw new TypeError('Failed to fetch'); }, /Could not reach EmailJS/]
+    ];
+    for (const [handler, pattern] of failures) {
+      mockFetch(handler);
+      const r = await EmailService16.sendVerificationEmail({ purpose: 'email_verification', recipientEmail: 'x@school.edu', recipientName: 'X', verificationCode: '111111' });
+      assert.strictEqual(r.delivered, false);
+      assert.strictEqual(r.mode, 'failed');
+      assert.strictEqual(r.success, false);
+      assert.match(r.error, pattern);
+      assert.strictEqual(EmailService16.getInbox()[0].status, 'failed');
+    }
+
+    // a failed e-mail never blocks account creation, and the caller learns why
+    mockFetch(() => respond(422, 'The recipients address is empty'));
+    const failedSignup = await AuthManager.signUp({ name: 'Fail Finn', email: 'finn@school.edu', password: 'SecurePassword123!', role: 'faculty' });
+    assert.strictEqual(failedSignup.success, true);
+    assert.strictEqual(failedSignup.delivery.mode, 'failed');
+    assert.match(failedSignup.delivery.error, /To Email/);
+
+    // incomplete EmailJS setup is a failure, not a silent demo
+    EmailService16.saveConfig({ provider: 'emailjs', emailjs: { serviceId: 'service_x', templateId: '', publicKey: '' } });
+    const incomplete = await EmailService16.sendVerificationEmail({ purpose: 'test', recipientEmail: 'x@school.edu', verificationCode: '222222' });
+    assert.strictEqual(incomplete.mode, 'failed');
+    assert.match(incomplete.error, /Service ID, Template ID or Public Key/);
+    assert.strictEqual(EmailService16.isLiveConfigured({ provider: 'emailjs', emailjs: { serviceId: 'a', templateId: 'b', publicKey: 'c' } }), true);
+    assert.strictEqual(EmailService16.isLiveConfigured({ provider: 'managed' }), false);
+
+    // resend: new code works, old code is revoked, verified accounts are refused, unverified sign-in re-sends
+    EmailService16.saveConfig(live);
+    mockFetch(() => respond(200, 'OK'));
+    const resent = await AuthManager.resendCode('finn@school.edu', 'email_verification');
+    assert.strictEqual(resent.success, true);
+    assert.strictEqual(resent.delivery.delivered, true);
+    if (resent.otpCode !== failedSignup.otpCode) {
+      assert.strictEqual(AuthManager.verifyOTP('finn@school.edu', failedSignup.otpCode, 'email_verification').valid, false);
+    }
+    assert.strictEqual(AuthManager.verifyOTP('finn@school.edu', resent.otpCode, 'email_verification').valid, true);
+    assert.strictEqual((await AuthManager.resendCode('lia@school.edu', 'email_verification')).success, false);
+    assert.strictEqual((await AuthManager.resendCode('ghost@school.edu')).success, false);
+    calls.length = 0;
+    const pendingLogin = await AuthManager.signIn('finn@school.edu', 'SecurePassword123!');
+    assert.strictEqual(pendingLogin.requiresVerification, true);
+    assert.strictEqual(pendingLogin.delivery.delivered, true);
+    assert.strictEqual(calls.length, 1, 'signing in to an unverified account sends a fresh code');
+    const resetResend = await AuthManager.resendCode('lia@school.edu', 'password_reset');
+    assert.strictEqual(AuthManager.verifyOTP('lia@school.edu', resetResend.otpCode, 'password_reset').valid, true);
+
+    // a saved Resend config (never reachable from a browser) falls back to demo mode instead of failing silently
+    EmailService16.saveConfig({ provider: 'resend' });
+    assert.strictEqual(EmailService16.getConfig().provider, 'managed');
+  } finally {
+    global.fetch = realFetch;
+    EmailService16.saveConfig({ provider: 'managed', emailjs: { serviceId: '', templateId: '', publicKey: '' } });
+  }
+  console.log('✓ Verification e-mail delivery (live / demo / failed), sign-up dispatch & resend passed.');
+
+  console.log('\nAll 16 Enterprise test suites passed with 100% success!');
 })();

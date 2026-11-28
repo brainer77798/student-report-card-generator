@@ -167,6 +167,32 @@ const AuthManager = (() => {
     return tiers[clamped - 1];
   }
 
+  /**
+   * Sends a freshly issued code through the e-mail gateway and reports what really happened
+   * (live / demo / failed). Never throws.
+   */
+  async function dispatchOTP({ purpose, user, email, code, expiryMinutes = 10 }) {
+    let service = typeof EmailService !== 'undefined' ? EmailService : null;
+    if (!service && typeof require !== 'undefined') {
+      try { service = require('./emailService.js'); } catch (e) {}
+    }
+    if (!service || !service.sendVerificationEmail) {
+      return { success: false, delivered: false, mode: 'failed', error: 'The e-mail service module is not loaded.' };
+    }
+    try {
+      return await service.sendVerificationEmail({
+        purpose,
+        recipientEmail: email,
+        recipientName: user && user.name,
+        verificationCode: code,
+        expiryMinutes,
+        institution: (user && user.institution) || 'Apex International Academy'
+      });
+    } catch (err) {
+      return { success: false, delivered: false, mode: 'failed', error: String((err && err.message) || err) };
+    }
+  }
+
   async function signIn(email, password, rememberMe = true) {
     const cleanEmail = (email || '').trim().toLowerCase();
     if (!cleanEmail || !password) {
@@ -186,12 +212,14 @@ const AuthManager = (() => {
 
     if (!user.isVerified) {
       const otp = issueOTP(user.email, 'email_verification');
+      const delivery = await dispatchOTP({ purpose: 'email_verification', user, email: user.email, code: otp.code });
       return {
         success: false,
         requiresVerification: true,
         email: user.email,
         otpCode: otp.code,
-        error: 'Your email address is pending verification. A 6-digit code has been dispatched.'
+        delivery,
+        error: 'Your email address is pending verification. A new 6-digit code has been issued.'
       };
     }
 
@@ -254,12 +282,14 @@ const AuthManager = (() => {
     saveUsers(users);
 
     const otp = issueOTP(cleanEmail, 'email_verification');
+    const delivery = await dispatchOTP({ purpose: 'email_verification', user: newUser, email: cleanEmail, code: otp.code });
 
     return {
       success: true,
       requiresVerification: true,
       email: cleanEmail,
       otpCode: otp.code,
+      delivery,
       message: 'Account successfully registered! Please enter the 6-digit verification code.'
     };
   }
@@ -361,30 +391,34 @@ const AuthManager = (() => {
     // Generate 6-digit cryptographic security code
     const otp = issueOTP(cleanEmail, 'password_reset');
 
-    // Dispatch via Official Third-Party Email Service Gateway
-    let emailDelivery = null;
-    let service = typeof EmailService !== 'undefined' ? EmailService : null;
-    if (!service && typeof require !== 'undefined') {
-      try { service = require('./emailService.js'); } catch (e) {}
-    }
-
-    if (service && service.sendPasswordResetVerificationEmail) {
-      emailDelivery = await service.sendPasswordResetVerificationEmail({
-        recipientEmail: cleanEmail,
-        recipientName: user.name,
-        verificationCode: otp.code,
-        expiryMinutes: 10,
-        institution: user.institution || 'Apex International Academy'
-      });
-    }
+    const emailDelivery = await dispatchOTP({ purpose: 'password_reset', user, email: cleanEmail, code: otp.code });
 
     return {
       success: true,
       email: cleanEmail,
       otpCode: otp.code,
       delivery: emailDelivery,
-      message: `An official verification code has been dispatched to ${cleanEmail} via Third-Party Email Gateway.`
+      message: emailDelivery && emailDelivery.delivered
+        ? `A verification code was emailed to ${cleanEmail}.`
+        : `No email could be sent to ${cleanEmail} (${(emailDelivery && (emailDelivery.error || emailDelivery.details)) || 'no email provider configured'}).`
     };
+  }
+
+  /**
+   * Issues and sends a new code for an in-progress verification or password reset. The previous code stops
+   * working (issueOTP overwrites it).
+   */
+  async function resendCode(email, purpose = 'email_verification') {
+    const cleanEmail = (email || '').trim().toLowerCase();
+    const user = getUsers().find(u => u.email.toLowerCase() === cleanEmail);
+    if (!user) return { success: false, error: 'No account exists with this email address.' };
+    if (purpose === 'email_verification' && user.isVerified) {
+      return { success: false, error: 'This account is already verified. Please sign in.' };
+    }
+    const safePurpose = purpose === 'password_reset' ? 'password_reset' : 'email_verification';
+    const otp = issueOTP(cleanEmail, safePurpose);
+    const delivery = await dispatchOTP({ purpose: safePurpose, user, email: cleanEmail, code: otp.code });
+    return { success: true, email: cleanEmail, otpCode: otp.code, delivery };
   }
 
   async function resetPassword(email, inputCode, newPassword) {
@@ -444,6 +478,7 @@ const AuthManager = (() => {
     getUsers,
     evaluatePasswordStrength,
     requestPasswordReset,
+    resendCode,
     verifyOTP,
     confirmEmailVerification,
     resetPassword,

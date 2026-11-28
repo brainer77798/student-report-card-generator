@@ -95,6 +95,10 @@ document.addEventListener('DOMContentLoaded', () => {
   const linkForgotPassword = document.getElementById('link-forgot-password');
   const otpCodeHint = document.getElementById('otp-code-hint');
   const otpInstructionText = document.getElementById('otp-instruction-text');
+  const otpHintLabel = document.getElementById('otp-hint-label');
+  const otpDemoHintBox = document.getElementById('otp-demo-hint-box');
+  const btnResendOtp = document.getElementById('btn-resend-otp');
+  const btnOtpGatewaySettings = document.getElementById('btn-otp-gateway-settings');
   const signupPwFill = document.getElementById('signup-pw-fill');
   const signupPwLabel = document.getElementById('signup-pw-label');
   const signupPasswordInput = document.getElementById('signup-password');
@@ -329,14 +333,30 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     });
 
-    // OTP 6-box input auto-advancing
+    // OTP 6-box input: typing auto-advances; pasting (or one-time-code autofill) a whole code fills every box
+    function fillOtpBoxes(startIndex, rawDigits) {
+      const digits = String(rawDigits || '').replace(/[^0-9]/g, '');
+      if (!digits) return;
+      for (let i = 0; i < digits.length && startIndex + i < otpBoxes.length; i++) {
+        otpBoxes[startIndex + i].value = digits[i];
+      }
+      otpBoxes[Math.min(startIndex + digits.length, otpBoxes.length - 1)].focus();
+    }
+
     otpBoxes.forEach((box, index) => {
+      box.removeAttribute('maxlength'); // a 1-character limit would cut a pasted / autofilled code down to one digit
       box.addEventListener('input', (e) => {
-        const val = e.target.value.replace(/[^0-9]/g, '');
-        e.target.value = val;
-        if (val && index < otpBoxes.length - 1) {
-          otpBoxes[index + 1].focus();
-        }
+        const digits = e.target.value.replace(/[^0-9]/g, '');
+        // typing into an already filled box yields e.g. "52": keep only the newly typed character
+        const picked = e.inputType === 'insertText' ? digits.slice(-1) : digits;
+        e.target.value = '';
+        fillOtpBoxes(index, picked);
+      });
+
+      box.addEventListener('paste', (e) => {
+        e.preventDefault();
+        const pasted = ((e.clipboardData || window.clipboardData).getData('text') || '').replace(/[^0-9]/g, '');
+        fillOtpBoxes(pasted.length >= otpBoxes.length ? 0 : index, pasted);
       });
 
       box.addEventListener('keydown', (e) => {
@@ -381,7 +401,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (res.requiresVerification) {
           state.pendingOtpEmail = res.email;
           state.pendingAuthAction = 'email_verification';
-          showOtpScreen(res.email, res.otpCode, 'Email Verification');
+          showOtpScreen(res.email, res.otpCode, 'Email Verification', res.delivery);
           return;
         }
         showAuthAlert(res.error, 'danger');
@@ -422,7 +442,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
       state.pendingOtpEmail = res.email;
       state.pendingAuthAction = 'email_verification';
-      showOtpScreen(res.email, res.otpCode, 'Account Verification');
+      showOtpScreen(res.email, res.otpCode, 'Account Verification', res.delivery);
     });
 
     // Forgot Password Request Submit via Official Third-Party Email Service Gateway
@@ -445,10 +465,7 @@ document.addEventListener('DOMContentLoaded', () => {
       state.pendingOtpEmail = res.email;
       state.pendingAuthAction = 'password_reset';
 
-      const providerName = res.delivery?.provider || 'Third-Party Email Gateway';
-      showToast(`📨 Verification code dispatched to ${res.email} via ${providerName}!`, 4500);
-
-      showOtpScreen(res.email, res.otpCode, 'Password Reset');
+      showOtpScreen(res.email, res.otpCode, 'Password Reset', res.delivery);
     });
 
     // OTP Form Submit
@@ -480,6 +497,23 @@ document.addEventListener('DOMContentLoaded', () => {
         switchAuthSubpanel('auth-sub-reset');
       }
     });
+
+    // Resend: issues a new code (the old one stops working) and sends it again
+    btnResendOtp?.addEventListener('click', async () => {
+      if (!state.pendingOtpEmail || !state.pendingAuthAction) return;
+      btnResendOtp.disabled = true;
+      btnResendOtp.textContent = 'Sending...';
+      const res = await AuthManager.resendCode(state.pendingOtpEmail, state.pendingAuthAction);
+      if (!res.success) {
+        showAuthAlert(res.error, 'danger');
+        startResendCooldown(5);
+        return;
+      }
+      showOtpScreen(res.email, res.otpCode, OTP_PURPOSE_TITLES[state.pendingAuthAction] || 'Verification', res.delivery);
+      showAuthAlert('A new code was issued. The previous code no longer works.', 'success');
+    });
+
+    btnOtpGatewaySettings?.addEventListener('click', () => openGatewaySettings());
 
     // Reset Password Form Submit
     resetPasswordForm?.addEventListener('submit', async (e) => {
@@ -623,14 +657,52 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function showOtpScreen(email, otpCode, purposeTitle) {
+  const OTP_PURPOSE_TITLES = { email_verification: 'Account Verification', password_reset: 'Password Reset' };
+  let resendTimer = null;
+
+  function startResendCooldown(seconds = 30) {
+    if (!btnResendOtp) return;
+    clearInterval(resendTimer);
+    let left = seconds;
+    btnResendOtp.disabled = true;
+    const tick = () => {
+      if (left <= 0) {
+        clearInterval(resendTimer);
+        btnResendOtp.disabled = false;
+        btnResendOtp.textContent = '📨 Send a new code';
+        return;
+      }
+      btnResendOtp.textContent = `📨 Send a new code (${left}s)`;
+      left -= 1;
+    };
+    tick();
+    resendTimer = setInterval(tick, 1000);
+  }
+
+  /**
+   * Tells the user exactly what happened: really e-mailed (code hidden), e-mail failed (reason + code shown so
+   * nobody is locked out), or demo mode (nothing was e-mailed, code shown).
+   */
+  function showOtpScreen(email, otpCode, purposeTitle, delivery) {
     switchAuthSubpanel('auth-sub-otp');
-    if (otpInstructionText) {
-      otpInstructionText.textContent = `A 6-digit security code for ${purposeTitle} has been dispatched to ${email}.`;
+    let message;
+    let showCode = true;
+    let hintLabel = 'Simulated Security Code: ';
+    if (delivery && delivery.delivered) {
+      message = `We emailed a 6-digit ${purposeTitle} code to ${email}. Check your inbox and spam folder; it expires in 10 minutes.`;
+      showCode = false;
+    } else if (delivery && delivery.mode === 'failed') {
+      message = `We could NOT email a code to ${email}. ${delivery.error || ''}`.trim();
+      hintLabel = 'Email failed, so your code is shown here: ';
+    } else {
+      message = `Demo mode: no email provider is configured, so NO email was sent to ${email}. Your ${purposeTitle} code is shown below. Connect EmailJS under Email settings to receive real emails.`;
     }
-    if (otpCodeHint) {
-      otpCodeHint.textContent = otpCode;
-    }
+    if (otpInstructionText) otpInstructionText.textContent = message;
+    if (otpDemoHintBox) otpDemoHintBox.style.display = showCode ? 'block' : 'none';
+    if (otpHintLabel) otpHintLabel.textContent = hintLabel;
+    if (otpCodeHint) otpCodeHint.textContent = showCode ? otpCode : '------';
+    if (btnOtpGatewaySettings) btnOtpGatewaySettings.style.display = delivery && delivery.delivered ? 'none' : '';
+    startResendCooldown(30);
   }
 
   function showAuthAlert(msg, type = 'danger') {
@@ -1707,23 +1779,19 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnTestEmailDispatch = document.getElementById('btn-test-email-dispatch');
   const cfgEmailProvider = document.getElementById('cfg-email-provider');
   const cfgGroupEmailjs = document.getElementById('cfg-group-emailjs');
-  const cfgGroupResend = document.getElementById('cfg-group-resend');
   const cfgEmailjsService = document.getElementById('cfg-emailjs-service');
   const cfgEmailjsTemplate = document.getElementById('cfg-emailjs-template');
   const cfgEmailjsPublickey = document.getElementById('cfg-emailjs-publickey');
-  const cfgResendApikey = document.getElementById('cfg-resend-apikey');
-  const cfgResendFrom = document.getElementById('cfg-resend-from');
   const forgotGatewayBadge = document.getElementById('forgot-gateway-badge');
 
   function updateGatewayBadgeDisplay() {
     if (!forgotGatewayBadge || typeof EmailService === 'undefined') return;
     const cfg = EmailService.getConfig();
     const names = {
-      managed: 'Official Managed Gateway',
-      emailjs: 'EmailJS REST Service',
-      resend: 'Resend API Gateway'
+      managed: 'Demo mode (no email is sent)',
+      emailjs: EmailService.isLiveConfigured(cfg) ? 'EmailJS (real email)' : 'EmailJS (incomplete setup)'
     };
-    forgotGatewayBadge.textContent = names[cfg.provider] || 'Official Third-Party Service';
+    forgotGatewayBadge.textContent = names[cfg.provider] || 'Demo mode (no email is sent)';
   }
 
   function updateInboxBadge() {
@@ -1770,8 +1838,8 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
         <div class="inbox-item-subject">${escapeHtml(msg.subject)}</div>
         <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 0.2rem;">
-          <span class="inbox-item-badge ${providerBadgeClass}">${escapeHtml(msg.provider)}</span>
-          <span style="font-size: 0.7rem; font-family: var(--font-mono); font-weight: 800; color: var(--text-main);">OTP: ${msg.code}</span>
+          <span class="inbox-item-badge ${providerBadgeClass}">${escapeHtml(msg.provider)} · ${msg.status === 'delivered' ? '✓ emailed' : msg.status === 'failed' ? '✗ failed' : 'demo, not sent'}</span>
+          <span style="font-size: 0.7rem; font-family: var(--font-mono); font-weight: 800; color: var(--text-main);">${msg.code ? 'OTP: ' + escapeHtml(msg.code) : 'sent by email'}</span>
         </div>
       `;
 
@@ -1804,12 +1872,12 @@ document.addEventListener('DOMContentLoaded', () => {
           <div><strong>Dispatched:</strong> ${timeStr}</div>
         </div>
         <div style="display: flex; gap: 0.5rem; margin-top: 0.65rem;">
-          <button type="button" class="copy-otp-chip" id="btn-copy-email-code" data-code="${msg.code}">
-            📋 Copy Code: <strong>${msg.code}</strong>
+          ${msg.code ? `<button type="button" class="copy-otp-chip" id="btn-copy-email-code" data-code="${escapeHtml(msg.code)}">
+            📋 Copy Code: <strong>${escapeHtml(msg.code)}</strong>
           </button>
-          <button type="button" class="btn btn-primary btn-sm" id="btn-autofill-otp" data-code="${msg.code}">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-autofill-otp" data-code="${escapeHtml(msg.code)}">
             👉 Fill Code into Verification Form
-          </button>
+          </button>` : `<span style="font-size: 0.75rem; color: var(--text-muted);">${msg.status === 'delivered' ? 'This code was sent by real email and is not stored here. Read it in the recipient inbox.' : 'No code stored.'}</span>`}
         </div>
       </div>
       <div style="flex: 1; overflow-y: auto; padding: 1rem; background: #ffffff;">
@@ -1861,8 +1929,6 @@ document.addEventListener('DOMContentLoaded', () => {
     if (cfgEmailjsService) cfgEmailjsService.value = cfg.emailjs?.serviceId || '';
     if (cfgEmailjsTemplate) cfgEmailjsTemplate.value = cfg.emailjs?.templateId || '';
     if (cfgEmailjsPublickey) cfgEmailjsPublickey.value = cfg.emailjs?.publicKey || '';
-    if (cfgResendApikey) cfgResendApikey.value = cfg.resend?.apiKey || '';
-    if (cfgResendFrom) cfgResendFrom.value = cfg.resend?.fromEmail || 'Apex Academy <onboarding@resend.dev>';
 
     toggleGatewayFields(cfg.provider);
     emailGatewayModal?.classList.add('active');
@@ -1870,7 +1936,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function toggleGatewayFields(provider) {
     if (cfgGroupEmailjs) cfgGroupEmailjs.style.display = provider === 'emailjs' ? 'block' : 'none';
-    if (cfgGroupResend) cfgGroupResend.style.display = provider === 'resend' ? 'block' : 'none';
   }
 
   cfgEmailProvider?.addEventListener('change', (e) => toggleGatewayFields(e.target.value));
@@ -1882,50 +1947,76 @@ document.addEventListener('DOMContentLoaded', () => {
   closeGatewayModalBtn?.addEventListener('click', () => emailGatewayModal?.classList.remove('active'));
   btnCancelGatewaySettings?.addEventListener('click', () => emailGatewayModal?.classList.remove('active'));
 
-  btnSaveGatewaySettings?.addEventListener('click', () => {
-    if (typeof EmailService === 'undefined') return;
-    const provider = cfgEmailProvider.value;
-    const newConfig = {
-      provider,
+  function collectGatewayConfig() {
+    return {
+      provider: cfgEmailProvider?.value === 'emailjs' ? 'emailjs' : 'managed',
       emailjs: {
         serviceId: cfgEmailjsService?.value.trim() || '',
         templateId: cfgEmailjsTemplate?.value.trim() || '',
         publicKey: cfgEmailjsPublickey?.value.trim() || ''
-      },
-      resend: {
-        apiKey: cfgResendApikey?.value.trim() || '',
-        fromEmail: cfgResendFrom?.value.trim() || 'Apex Academy <onboarding@resend.dev>'
       }
     };
+  }
+
+  btnSaveGatewaySettings?.addEventListener('click', () => {
+    if (typeof EmailService === 'undefined') return;
+    const newConfig = collectGatewayConfig();
     EmailService.saveConfig(newConfig);
     updateGatewayBadgeDisplay();
     emailGatewayModal?.classList.remove('active');
-    showToast(`✓ Third-party gateway configured: ${provider.toUpperCase()}`);
+    if (newConfig.provider === 'emailjs' && !EmailService.isLiveConfigured(newConfig)) {
+      showToast('⚠️ Saved, but EmailJS needs all three values (Service ID, Template ID, Public Key) before it can send.', 6000);
+    } else if (newConfig.provider === 'emailjs') {
+      showToast('✓ EmailJS saved. Use "Send a test email" to confirm real delivery.', 4500);
+    } else {
+      showToast('✓ Saved: demo mode (no email is sent).');
+    }
   });
 
   btnTestEmailDispatch?.addEventListener('click', async () => {
     if (typeof EmailService === 'undefined') return;
-    btnTestEmailDispatch.textContent = 'Dispatching test email...';
+    const resultBox = document.getElementById('gateway-test-result');
+    const showResult = (ok, text) => {
+      if (!resultBox) return;
+      resultBox.style.display = 'block';
+      resultBox.className = ok ? 'alert-success' : 'alert-danger';
+      resultBox.textContent = text;
+    };
+
+    const looksReal = state.currentUser && !/@apex\.edu$/i.test(state.currentUser.email);
+    const to = (prompt('Send the test email to which address?', looksReal ? state.currentUser.email : '') || '').trim();
+    if (!to) return;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+      showResult(false, `"${to}" is not a valid email address.`);
+      return;
+    }
+
+    // Test with what is currently typed in the form, even if it has not been saved yet
+    const formConfig = collectGatewayConfig();
+    EmailService.saveConfig(formConfig);
+    updateGatewayBadgeDisplay();
+
+    btnTestEmailDispatch.textContent = 'Sending...';
     btnTestEmailDispatch.disabled = true;
-
     const testCode = Math.floor(100000 + Math.random() * 900000).toString();
-    const userEmail = (state.currentUser ? state.currentUser.email : 'teacher@apex.edu');
-    const userName = (state.currentUser ? state.currentUser.name : 'Faculty User');
-
-    const res = await EmailService.sendPasswordResetVerificationEmail({
-      recipientEmail: userEmail,
-      recipientName: userName,
+    const res = await EmailService.sendVerificationEmail({
+      purpose: 'test',
+      recipientEmail: to,
+      recipientName: 'Test Recipient',
       verificationCode: testCode,
       expiryMinutes: 10
     });
-
-    btnTestEmailDispatch.textContent = '🧪 Send Live Test Email Code';
+    btnTestEmailDispatch.textContent = '🧪 Send a test email';
     btnTestEmailDispatch.disabled = false;
 
-    showToast(`✓ Live test email dispatched to ${userEmail} (Code: ${testCode})!`, 4000);
-    emailGatewayModal?.classList.remove('active');
-    renderInboxList(res.messageId);
-    inboxModal?.classList.add('active');
+    if (res.delivered) {
+      showResult(true, `✓ EmailJS accepted the message for ${to}. Check that inbox (and the spam folder). If nothing arrives within a minute, check the connected email service in EmailJS.`);
+    } else if (res.mode === 'failed') {
+      showResult(false, `✗ NOT sent: ${res.error}`);
+    } else {
+      showResult(false, 'ℹ️ Demo mode is selected, so nothing was sent. Choose "EmailJS" and fill in the three values to send real email.');
+      renderInboxList(res.messageId);
+    }
   });
 
   // Listen to custom email dispatched event
