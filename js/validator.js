@@ -149,23 +149,72 @@ const FormValidator = (() => {
    * StudentName,RollNo,Class,Subject1:Obtained/Max,Subject2:Obtained/Max...
    * Or tabular header: Name,Roll,Subject1,Subject2...
    */
+  /**
+   * RFC 4180 style tokenizer: quoted fields may contain commas, doubled quotes and line breaks.
+   */
+  function parseCSVRows(text) {
+    let src = String(text || '');
+    if (src.charCodeAt(0) === 0xFEFF) src = src.slice(1); // strip BOM from Excel exports
+    const rows = [];
+    let row = [];
+    let field = '';
+    let inQuotes = false;
+
+    for (let i = 0; i < src.length; i++) {
+      const ch = src[i];
+      if (inQuotes) {
+        if (ch === '"') {
+          if (src[i + 1] === '"') { field += '"'; i++; } else { inQuotes = false; }
+        } else {
+          field += ch;
+        }
+      } else if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ',') {
+        row.push(field);
+        field = '';
+      } else if (ch === '\n' || ch === '\r') {
+        if (ch === '\r' && src[i + 1] === '\n') i++;
+        row.push(field);
+        field = '';
+        rows.push(row);
+        row = [];
+      } else {
+        field += ch;
+      }
+    }
+    row.push(field);
+    rows.push(row);
+    return rows.filter(r => r.some(cell => cell.trim().length > 0));
+  }
+
+  /**
+   * Exported cells that start with = + - @ are prefixed with an apostrophe so spreadsheets do not
+   * execute them as formulas; undo that prefix when the file is imported again.
+   */
+  function unprotectCell(value) {
+    const v = String(value === undefined || value === null ? '' : value).trim();
+    return /^'[=+\-@]/.test(v) ? v.slice(1) : v;
+  }
+
   function parseCSVToRoster(csvText) {
-    const lines = csvText.trim().split(/\r?\n/).filter(line => line.trim().length > 0);
-    if (lines.length < 2) {
+    const rows = parseCSVRows(csvText);
+    if (rows.length < 2) {
       return { success: false, error: 'CSV file must contain a header row and at least one student row.' };
     }
 
-    const headers = lines[0].split(',').map(h => h.trim().replace(/^"|"$/g, ''));
-    if (headers.length < 3) {
-      return { success: false, error: 'CSV must have at least 3 columns: Name, Roll Number, and at least one Subject.' };
+    const headers = rows[0].map(unprotectCell);
+    if (headers.length < 4) {
+      return { success: false, error: 'CSV must have at least 4 columns: Name, Roll Number, Class, and at least one Subject.' };
     }
 
     // Expected standard columns: Name, Roll, Class, [Subjects...]
     const students = [];
+    const warnings = [];
     const subjectHeaders = headers.slice(3);
 
-    for (let i = 1; i < lines.length; i++) {
-      const cols = lines[i].split(',').map(c => c.trim().replace(/^"|"$/g, ''));
+    for (let i = 1; i < rows.length; i++) {
+      const cols = rows[i].map(unprotectCell);
       if (cols.length < 2) continue;
 
       const name = cols[0] || `Student ${i}`;
@@ -175,14 +224,20 @@ const FormValidator = (() => {
       const subjects = [];
       subjectHeaders.forEach((subName, sIdx) => {
         const val = cols[3 + sIdx];
-        let obt = 0;
+        if (!subName || val === undefined || val === '') return; // blank cell: not enrolled in this subject
+
+        let obt;
         let max = 100;
-        if (val && val.includes('/')) {
+        if (val.includes('/')) {
           const parts = val.split('/');
-          obt = parseFloat(parts[0]) || 0;
-          max = parseFloat(parts[1]) || 100;
+          obt = Number(parts[0]);
+          max = Number(parts[1]);
         } else {
-          obt = parseFloat(val) || 0;
+          obt = Number(val);
+        }
+        if (!Number.isFinite(obt) || !Number.isFinite(max) || max <= 0 || obt < 0 || obt > max) {
+          warnings.push(`Row ${i + 1} (${name}) '${subName}': skipped invalid score '${val}'.`);
+          return;
         }
         subjects.push({
           id: sIdx + 1,
@@ -207,6 +262,7 @@ const FormValidator = (() => {
     return {
       success: true,
       students,
+      warnings,
       count: students.length
     };
   }
@@ -216,6 +272,7 @@ const FormValidator = (() => {
     validateStudentInfo,
     validateSubjectRow,
     validateAllSubjects,
+    parseCSVRows,
     parseCSVToRoster
   };
 })();

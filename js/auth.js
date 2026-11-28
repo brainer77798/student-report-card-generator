@@ -99,8 +99,35 @@ const AuthManager = (() => {
     }
   }
 
+  /**
+   * Cryptographically secure randomness (Web Crypto in browsers, Node crypto in tests).
+   */
+  function randomBytesHex(byteLength) {
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      const buf = new Uint8Array(byteLength);
+      crypto.getRandomValues(buf);
+      return Array.from(buf).map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+    return require('crypto').randomBytes(byteLength).toString('hex');
+  }
+
+  function secureRandomInt(min, max) {
+    const range = max - min;
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      const buf = new Uint32Array(1);
+      const limit = Math.floor(0x100000000 / range) * range;
+      let value;
+      do {
+        crypto.getRandomValues(buf);
+        value = buf[0];
+      } while (value >= limit);
+      return min + (value % range);
+    }
+    return require('crypto').randomInt(min, max);
+  }
+
   function generateSalt() {
-    return 'salt_' + Math.random().toString(36).substring(2, 10) + Date.now().toString(36);
+    return 'salt_' + randomBytesHex(8);
   }
 
   function getUsers() {
@@ -177,7 +204,7 @@ const AuthManager = (() => {
       institution: user.institution || 'Apex International Academy',
       rollNo: user.rollNo || null,
       signedInAt: new Date().toISOString(),
-      token: 'tok_' + Math.random().toString(36).substring(2) + Date.now().toString(36)
+      token: 'tok_' + randomBytesHex(16)
     };
 
     try {
@@ -216,7 +243,7 @@ const AuthManager = (() => {
       role: role || 'faculty',
       roleLabel: role === 'admin' ? 'School Administrator' : role === 'student' ? 'Student Candidate' : 'Faculty / Teacher',
       institution: (institution || 'Apex International Academy').trim(),
-      rollNo: role === 'student' ? (rollNo || `2026-${Math.floor(100 + Math.random() * 900)}`).trim() : null,
+      rollNo: role === 'student' ? (rollNo || `2026-${secureRandomInt(100, 1000)}`).trim() : null,
       salt,
       passwordHash,
       isVerified: false,
@@ -238,7 +265,7 @@ const AuthManager = (() => {
   }
 
   function issueOTP(email, purpose = 'password_reset') {
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
+    const code = secureRandomInt(100000, 1000000).toString();
     const expiresAt = Date.now() + (10 * 60 * 1000); // 10 minutes
 
     let otps = {};
@@ -249,23 +276,51 @@ const AuthManager = (() => {
       otps = {};
     }
 
-    otps[email.toLowerCase()] = { code, purpose, expiresAt };
+    otps[email.toLowerCase()] = { code, purpose, expiresAt, attempts: 0 };
     storage.setItem(STORAGE_OTP_KEY, JSON.stringify(otps));
 
     return { code, expiresAt };
   }
 
-  function verifyOTP(email, inputCode) {
+  const MAX_OTP_ATTEMPTS = 5;
+
+  function clearOTP(email) {
+    try {
+      const saved = storage.getItem(STORAGE_OTP_KEY);
+      if (!saved) return;
+      const otps = JSON.parse(saved);
+      delete otps[email.toLowerCase()];
+      storage.setItem(STORAGE_OTP_KEY, JSON.stringify(otps));
+    } catch (e) {}
+  }
+
+  /**
+   * Checks a 6-digit code without consuming it. When expectedPurpose is given the
+   * code must have been issued for that purpose (a sign-up code cannot reset a password).
+   * Wrong guesses are counted and the code is revoked after MAX_OTP_ATTEMPTS.
+   */
+  function verifyOTP(email, inputCode, expectedPurpose) {
     try {
       const saved = storage.getItem(STORAGE_OTP_KEY);
       if (!saved) return { valid: false, error: 'No verification code found. Please request a new code.' };
       const otps = JSON.parse(saved);
-      const entry = otps[email.toLowerCase()];
+      const key = (email || '').toLowerCase();
+      const entry = otps[key];
       if (!entry) return { valid: false, error: 'No active verification code for this account.' };
+      if (expectedPurpose && entry.purpose !== expectedPurpose) {
+        return { valid: false, error: 'No active verification code for this action. Please request a new code.' };
+      }
       if (Date.now() > entry.expiresAt) {
         return { valid: false, error: 'Verification code has expired. Please request a fresh code.' };
       }
       if (entry.code !== (inputCode || '').trim()) {
+        entry.attempts = (entry.attempts || 0) + 1;
+        if (entry.attempts >= MAX_OTP_ATTEMPTS) {
+          delete otps[key];
+          storage.setItem(STORAGE_OTP_KEY, JSON.stringify(otps));
+          return { valid: false, error: 'Too many incorrect attempts. Please request a new code.' };
+        }
+        storage.setItem(STORAGE_OTP_KEY, JSON.stringify(otps));
         return { valid: false, error: 'Invalid verification code. Please check your 6-digit entry.' };
       }
 
@@ -276,7 +331,7 @@ const AuthManager = (() => {
   }
 
   function confirmEmailVerification(email, inputCode) {
-    const result = verifyOTP(email, inputCode);
+    const result = verifyOTP(email, inputCode, 'email_verification');
     if (!result.valid) return { success: false, error: result.error };
 
     const users = getUsers();
@@ -285,6 +340,7 @@ const AuthManager = (() => {
 
     user.isVerified = true;
     saveUsers(users);
+    clearOTP(email); // codes are single-use
 
     return { success: true, message: 'Email successfully verified! You can now sign in.' };
   }
@@ -332,7 +388,7 @@ const AuthManager = (() => {
   }
 
   async function resetPassword(email, inputCode, newPassword) {
-    const result = verifyOTP(email, inputCode);
+    const result = verifyOTP(email, inputCode, 'password_reset');
     if (!result.valid) return { success: false, error: result.error };
 
     if (!newPassword || newPassword.length < 8) {

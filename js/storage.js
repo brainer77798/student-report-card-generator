@@ -540,6 +540,15 @@ const StorageManager = (() => {
   }
 
   /**
+   * Quote one CSV cell (RFC 4180) and neutralise spreadsheet formula injection.
+   */
+  function csvCell(value) {
+    let text = value === undefined || value === null ? '' : String(value);
+    if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
+    return '"' + text.replace(/"/g, '""') + '"';
+  }
+
+  /**
    * Export roster to CSV string
    */
   function exportRosterToCSV(classData) {
@@ -554,13 +563,13 @@ const StorageManager = (() => {
     });
 
     const headers = ['Student Name', 'Roll Number', 'Class', ...subjectNames];
-    const rows = [headers.join(',')];
+    const rows = [headers.map(csvCell).join(',')];
 
     classData.students.forEach(std => {
       const row = [
-        `"${std.name}"`,
-        `"${std.rollNo}"`,
-        `"${std.className || classData.name}"`
+        csvCell(std.name),
+        csvCell(std.rollNo),
+        csvCell(std.className || classData.name)
       ];
 
       subjectNames.forEach(subName => {

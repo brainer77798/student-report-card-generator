@@ -471,7 +471,7 @@ document.addEventListener('DOMContentLoaded', () => {
         showToast('✓ Email successfully verified! Please sign in.');
         switchAuthSubpanel('auth-sub-signin');
       } else if (state.pendingAuthAction === 'password_reset') {
-        const check = AuthManager.verifyOTP(state.pendingOtpEmail, enteredCode);
+        const check = AuthManager.verifyOTP(state.pendingOtpEmail, enteredCode, 'password_reset');
         if (!check.valid) {
           showAuthAlert(check.error, 'danger');
           return;
@@ -1383,13 +1383,21 @@ document.addEventListener('DOMContentLoaded', () => {
         alert(`CSV Import Failed: ${parsed.error}`);
         return;
       }
+      if (!parsed.count) {
+        alert('CSV Import Failed: no student rows were found.');
+        return;
+      }
+      const existingCount = (state.classData.students || []).length;
+      if (existingCount > 0 && !confirm(`Importing replaces the current roster (${existingCount} student${existingCount === 1 ? '' : 's'}) with ${parsed.count} imported student${parsed.count === 1 ? '' : 's'}. Continue?`)) {
+        return;
+      }
       state.classData.students = parsed.students;
       state.activeStudentIndex = 0;
       syncStudentDropdown();
       loadStudentIntoStudio(getCurrentStudent());
       renderRosterTable();
       triggerAutoSave();
-      showToast(`✓ Successfully imported ${parsed.count} students from CSV!`);
+      showToast(`✓ Successfully imported ${parsed.count} students from CSV!` + (parsed.warnings && parsed.warnings.length ? ` (${parsed.warnings.length} invalid score${parsed.warnings.length === 1 ? '' : 's'} skipped)` : ''), 4500);
     };
     reader.readAsText(file);
     e.target.value = '';
@@ -1422,15 +1430,15 @@ document.addEventListener('DOMContentLoaded', () => {
         <div class="report-card-wrapper tpl-${state.classData.reportCardTemplate || 'ivy'}" style="page-break-after: always; margin-bottom: 2rem;">
           <div class="rc-header">
             <div class="rc-school-emblem">🏛️</div>
-            <h2 class="rc-school-name">${state.classData.schoolName}</h2>
+            <h2 class="rc-school-name">${escapeHtml(state.classData.schoolName)}</h2>
             <p class="rc-card-subtitle">Official Student Academic Performance & Grade Report</p>
-            <div class="rc-term-badge">${state.classData.term}</div>
+            <div class="rc-term-badge">${escapeHtml(state.classData.term)}</div>
           </div>
           <div class="rc-bio-grid">
-            <div class="rc-bio-item"><span class="rc-bio-label">Student Name</span><span class="rc-bio-val">${rep.student.name}</span></div>
-            <div class="rc-bio-item"><span class="rc-bio-label">Roll Number</span><span class="rc-bio-val">${rep.student.rollNo}</span></div>
-            <div class="rc-bio-item"><span class="rc-bio-label">Class</span><span class="rc-bio-val">${rep.student.className}</span></div>
-            <div class="rc-bio-item"><span class="rc-bio-label">Date</span><span class="rc-bio-val">${rep.student.date}</span></div>
+            <div class="rc-bio-item"><span class="rc-bio-label">Student Name</span><span class="rc-bio-val">${escapeHtml(rep.student.name)}</span></div>
+            <div class="rc-bio-item"><span class="rc-bio-label">Roll Number</span><span class="rc-bio-val">${escapeHtml(rep.student.rollNo)}</span></div>
+            <div class="rc-bio-item"><span class="rc-bio-label">Class</span><span class="rc-bio-val">${escapeHtml(rep.student.className)}</span></div>
+            <div class="rc-bio-item"><span class="rc-bio-label">Date</span><span class="rc-bio-val">${escapeHtml(rep.student.date)}</span></div>
           </div>
           <table class="rc-table">
             <thead>
@@ -1451,23 +1459,23 @@ document.addEventListener('DOMContentLoaded', () => {
             <div class="rc-summary-card"><div class="label">Percentage</div><div class="val">${rep.summary.overallPercentage.toFixed(2)}%</div></div>
             <div class="rc-summary-card"><div class="label">GPA</div><div class="val">${rep.summary.weightedGpa.toFixed(2)}</div></div>
             <div class="rc-summary-card"><div class="label">Grade</div><div class="val">${rep.summary.overallGrade}</div></div>
-            <div class="rc-summary-card"><div class="label">Result</div><div class="val">${rep.summary.status}</div></div>
+            <div class="rc-summary-card"><div class="label">Result</div><div class="val">${escapeHtml(rep.summary.status)}</div></div>
           </div>
           <div class="rc-challenge-section">
             <div class="rc-insight-card strongest">
               <div class="rc-insight-title">🌟 Strongest Subject</div>
-              <div class="rc-insight-subject">${rep.insights.strongest.map(s => s.name).join(', ')}</div>
-              <p class="rc-insight-text">${rep.insights.recommendations.strengthTip}</p>
+              <div class="rc-insight-subject">${escapeHtml(rep.insights.strongest.map(s => s.name).join(', '))}</div>
+              <p class="rc-insight-text">${escapeHtml(rep.insights.recommendations.strengthTip)}</p>
             </div>
             <div class="rc-insight-card weakest">
               <div class="rc-insight-title">🎯 Weakest Subject</div>
-              <div class="rc-insight-subject">${rep.insights.weakest.map(s => s.name).join(', ')}</div>
-              <p class="rc-insight-text">${rep.insights.recommendations.weaknessTip}</p>
+              <div class="rc-insight-subject">${escapeHtml(rep.insights.weakest.map(s => s.name).join(', '))}</div>
+              <p class="rc-insight-text">${escapeHtml(rep.insights.recommendations.weaknessTip)}</p>
             </div>
           </div>
           <div class="rc-remarks-box">
             <div class="rc-remarks-title">Teacher Remarks:</div>
-            <p class="rc-remarks-text">"${rep.summary.overallRemarks}"</p>
+            <p class="rc-remarks-text">"${escapeHtml(rep.summary.overallRemarks)}"</p>
           </div>
           <div class="rc-footer-area">
             <div class="rc-qr-stamp">${qrSvg}<div class="rc-qr-verif-code">${rep.verificationCode}</div></div>
@@ -2116,13 +2124,16 @@ document.addEventListener('DOMContentLoaded', () => {
   weakestConvertTaskBtn?.addEventListener('click', () => {
     const std = getCurrentStudent();
     const valid = (std.subjects || []).filter(s => typeof s.obtained === 'number' && !isNaN(s.obtained) && s.max > 0);
-    const insights = GradeCalculator.identifyStrongestAndWeakest(valid);
+    const insights = GradeCalculator.generateReportCard(std, valid, {
+      systemKey: state.classData.gradingSystem || 'standard',
+      passingPercentage: state.classData.passingPercentage || 40.0
+    }).insights;
     if (!insights || !insights.weakest || insights.weakest.length === 0) {
       showToast('⚠️ No subject data available yet to generate a focus task.');
       return;
     }
     const weakSub = insights.weakest[0];
-    const taskTitle = `Focus Revision: Target ${weakSub.percentage.toFixed(1)}% in ${weakSub.name} (${insights.recommendations.weaknessTip || 'Focus on foundational topics'})`;
+    const taskTitle = `Focus Revision: Target ${weakSub.percentage.toFixed(1)}% in ${weakSub.name} (${(insights.recommendations && insights.recommendations.weaknessTip) || 'Focus on foundational topics'})`;
 
     const newTask = {
       id: `tsk_focus_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
@@ -2191,7 +2202,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     const toast = document.createElement('div');
     toast.className = 'toast';
-    toast.innerHTML = message;
+    toast.textContent = message;
     container.appendChild(toast);
     setTimeout(() => {
       toast.style.opacity = '0';
@@ -2201,7 +2212,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function escapeHtml(text) {
-    if (!text) return '';
+    if (text === null || text === undefined) return '';
     const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' };
     return text.toString().replace(/[&<>"']/g, m => map[m]);
   }

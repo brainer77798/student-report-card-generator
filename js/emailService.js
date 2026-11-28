@@ -99,11 +99,20 @@ const EmailService = (() => {
     } catch (e) {}
   }
 
+  function escapeHtml(value) {
+    if (value === null || value === undefined) return '';
+    const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' };
+    return String(value).replace(/[&<>"']/g, ch => map[ch]);
+  }
+
   /**
    * Generates a beautifully formatted HTML email for Password Reset
    */
   function generatePasswordResetEmailHTML({ recipientName, recipientEmail, verificationCode, expiryMinutes = 10, institution = 'Apex International Academy' }) {
-    const formattedCode = verificationCode.split('').join(' ');
+    const formattedCode = escapeHtml(String(verificationCode).split('').join(' '));
+    const safeInstitution = escapeHtml(institution);
+    const safeName = escapeHtml(recipientName || 'Candidate');
+    const safeEmail = escapeHtml(recipientEmail);
     return `
 <!DOCTYPE html>
 <html>
@@ -131,13 +140,13 @@ const EmailService = (() => {
   <div class="email-wrapper">
     <div class="email-header">
       <div class="email-emblem">🏛️</div>
-      <h1 class="email-institution">${institution}</h1>
+      <h1 class="email-institution">${safeInstitution}</h1>
       <div style="font-size: 12px; opacity: 0.85; margin-top: 4px;">Official Security & Authentication Services</div>
     </div>
     <div class="email-body">
-      <div class="greeting">Hello ${recipientName || 'Candidate'},</div>
+      <div class="greeting">Hello ${safeName},</div>
       <p class="intro-text">
-        We received an official request to reset the password associated with your account (<strong>${recipientEmail}</strong>) in the Apex Grade Studio portal.
+        We received an official request to reset the password associated with your account (<strong>${safeEmail}</strong>) in the Apex Grade Studio portal.
       </p>
 
       <div class="code-box">

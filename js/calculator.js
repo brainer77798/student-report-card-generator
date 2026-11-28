@@ -142,7 +142,16 @@ const GradeCalculator = (() => {
         strongest: [],
         weakest: [],
         isUniform: false,
-        summary: 'No subject scores provided.'
+        summary: 'No subject scores provided.',
+        highestPercentage: 0,
+        lowestPercentage: 0,
+        spread: 0,
+        subjectsWithDeviation: [],
+        recommendations: {
+          strengthTip: 'Add subjects and marks to unlock strength insights.',
+          weaknessTip: 'Add subjects and marks to unlock improvement insights.',
+          actionPlan: 'Enter at least two subjects to compare relative performance.'
+        }
       };
     }
 
@@ -162,7 +171,12 @@ const GradeCalculator = (() => {
         highestPercentage: single.percentage,
         lowestPercentage: single.percentage,
         spread: 0,
-        subjectsWithDeviation: withDeviation
+        subjectsWithDeviation: withDeviation,
+        recommendations: {
+          strengthTip: `Only ${single.name} is evaluated so far (${single.percentage}%). Add more subjects to compare relative strengths.`,
+          weaknessTip: 'Add additional subjects to identify a relative weakest area.',
+          actionPlan: 'Enter at least two subjects to unlock a personalised recovery plan.'
+        }
       };
     }
 

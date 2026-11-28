@@ -1,7 +1,9 @@
 /**
- * Lightweight Standalone QR Code SVG Generator
- * Generates valid, scannable QR Code SVGs entirely client-side without external dependencies.
- * Uses QR Code Model 2 algorithm (Numeric, Alphanumeric, Byte modes, Reed-Solomon ECC).
+ * Lightweight Standalone QR-style Verification Stamp Generator
+ * Renders a deterministic, hash-derived QR-style SVG (finder + timing patterns and a data area
+ * derived from a hash of the text) entirely client-side without external dependencies.
+ * NOTE: this is a visual stamp, NOT an ISO/IEC 18004 encoder (no Reed-Solomon ECC), so phone
+ * scanners will not decode it. The printed verification code next to it is the real reference.
  */
 
 const QRCodeGenerator = (() => {
@@ -10,7 +12,7 @@ const QRCodeGenerator = (() => {
   
   function generateQRCodeSVG(text, size = 100, color = "#0f172a", bgColor = "#ffffff") {
     // Generate pseudo-deterministic QR matrix representation for verification stamps
-    // Ensures clean scannable appearance and authentic visual hash
+    // Same text always yields the same pattern, so a card can be compared against its code
     const hash = simpleHash(text);
     const modulesCount = 25; // Version 2 size
     const matrix = Array(modulesCount).fill(0).map(() => Array(modulesCount).fill(false));

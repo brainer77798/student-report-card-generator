@@ -169,5 +169,103 @@ const AuthManager = require('./js/auth.js');
 
   console.log('✓ Multi-Tenant Account Sandboxing & Task Isolation passed.');
 
-  console.log('\nAll 11 Enterprise test suites passed with 100% success!');
+  // Test 12: Challenge diagnostics never crash on 0 / 1 subject (regression: missing `recommendations`)
+  const emptyReport = GradeCalculator.generateReportCard({ name: 'Nobody', rollNo: 'E-0' }, [], {});
+  assert.ok(emptyReport.insights.recommendations.strengthTip);
+  assert.ok(emptyReport.insights.recommendations.weaknessTip);
+  assert.ok(emptyReport.insights.recommendations.actionPlan);
+  const soloReport = GradeCalculator.generateReportCard(
+    { name: 'Solo', rollNo: 'S-1' },
+    [{ id: 1, name: 'Physics', obtained: 72, max: 100, credits: 3 }],
+    {}
+  );
+  assert.strictEqual(soloReport.insights.isUniform, true);
+  assert.ok(soloReport.insights.recommendations.strengthTip.includes('Physics'));
+  assert.ok(soloReport.insights.recommendations.actionPlan);
+
+  // The "Convert to Study Action Task" handler needs evaluated subjects with numeric percentages
+  const taskReport = GradeCalculator.generateReportCard(
+    { name: 'Maya', rollNo: 'M-7' },
+    [
+      { id: 1, name: 'Math', obtained: 90, max: 100, credits: 4 },
+      { id: 2, name: 'Art', obtained: 52, max: 100, credits: 2 }
+    ],
+    {}
+  );
+  assert.strictEqual(taskReport.insights.weakest[0].name, 'Art');
+  assert.strictEqual(typeof taskReport.insights.weakest[0].percentage, 'number');
+  assert.ok(taskReport.insights.recommendations.weaknessTip.includes('Art'));
+  console.log('✓ Challenge diagnostics for empty / single-subject students passed.');
+
+  // Test 13: OTP hardening (purpose binding, single use, attempt limit, secure format)
+  const otpSignup = await AuthManager.signUp({
+    name: 'Otto Tester',
+    email: 'otto@apex.edu',
+    password: 'SecurePassword123!',
+    role: 'faculty'
+  });
+  assert.match(otpSignup.otpCode, /^[0-9]{6}$/);
+  // A sign-up code must not be accepted as a password-reset code
+  const wrongPurpose = AuthManager.verifyOTP('otto@apex.edu', otpSignup.otpCode, 'password_reset');
+  assert.strictEqual(wrongPurpose.valid, false);
+  // ...but it works for its own purpose, exactly once
+  assert.strictEqual(AuthManager.confirmEmailVerification('otto@apex.edu', otpSignup.otpCode).success, true);
+  assert.strictEqual(AuthManager.confirmEmailVerification('otto@apex.edu', otpSignup.otpCode).success, false);
+
+  // Brute force: 5 wrong guesses revoke the code, even the right one afterwards
+  const bruteReq = await AuthManager.requestPasswordReset('otto@apex.edu');
+  const wrongGuess = bruteReq.otpCode === '000000' ? '000001' : '000000';
+  for (let i = 0; i < 4; i++) {
+    assert.strictEqual(AuthManager.verifyOTP('otto@apex.edu', wrongGuess, 'password_reset').valid, false);
+  }
+  const lastTry = AuthManager.verifyOTP('otto@apex.edu', wrongGuess, 'password_reset');
+  assert.strictEqual(lastTry.valid, false);
+  assert.ok(/too many/i.test(lastTry.error));
+  assert.strictEqual(AuthManager.verifyOTP('otto@apex.edu', bruteReq.otpCode, 'password_reset').valid, false);
+  console.log('✓ OTP purpose binding, single-use & brute-force lockout passed.');
+
+  // Test 14: Email template escapes user-controlled values (no HTML injection)
+  const EmailService = require('./js/emailService.js');
+  const evilHtml = EmailService.generatePasswordResetEmailHTML({
+    recipientName: '<img src=x onerror=alert(1)>',
+    recipientEmail: 'a"><script>alert(2)</script>@x.edu',
+    verificationCode: '123456',
+    institution: '<b>Evil</b> & Co'
+  });
+  assert.ok(!evilHtml.includes('<img src=x'));
+  assert.ok(!evilHtml.includes('<script>alert(2)'));
+  assert.ok(!evilHtml.includes('<b>Evil</b>'));
+  assert.ok(evilHtml.includes('&lt;img src=x onerror=alert(1)&gt;'));
+  assert.ok(evilHtml.includes('&lt;b&gt;Evil&lt;/b&gt; &amp; Co'));
+  console.log('✓ Email template HTML escaping passed.');
+
+  // Test 15: CSV round trip (quoted commas/quotes, formula guard, blank vs invalid cells)
+  const csvRoster = {
+    name: 'Round Trip',
+    students: [
+      { name: 'Doe, Jane', rollNo: 'R1', className: '11A', subjects: [{ name: 'Math', obtained: 90, max: 100 }, { name: 'Art', obtained: 70, max: 100 }] },
+      { name: '=HYPERLINK("x")', rollNo: 'R2', className: '11A', subjects: [{ name: 'Math', obtained: 50, max: 100 }] },
+      { name: 'O"Brien', rollNo: 'R3', className: '11A', subjects: [{ name: 'Art', obtained: 33, max: 50 }] }
+    ]
+  };
+  const csvOut = StorageManager.exportRosterToCSV(csvRoster);
+  assert.ok(csvOut.includes('"\'=HYPERLINK'), 'formula-looking names must be neutralised on export');
+  const csvBack = FormValidator.parseCSVToRoster(csvOut);
+  assert.strictEqual(csvBack.success, true);
+  assert.strictEqual(csvBack.count, 3);
+  assert.strictEqual(csvBack.students[0].name, 'Doe, Jane');
+  assert.strictEqual(csvBack.students[1].name, '=HYPERLINK("x")');
+  assert.strictEqual(csvBack.students[2].name, 'O"Brien');
+  assert.strictEqual(csvBack.students[1].subjects.length, 1, 'a blank cell is not a 0 mark');
+  assert.deepStrictEqual(
+    csvBack.students[2].subjects.map(s => [s.name, s.obtained, s.max]),
+    [['Art', 33, 50]]
+  );
+  const badCsv = FormValidator.parseCSVToRoster('Name,Roll,Class,Math\nAl,1,A,abc\nCy,3,A,120/100\nDi,4,A,88');
+  assert.strictEqual(badCsv.warnings.length, 2);
+  assert.strictEqual(badCsv.students[2].subjects[0].obtained, 88);
+  assert.strictEqual(FormValidator.parseCSVToRoster('a,b,c\n1,2,3').success, false);
+  console.log('✓ CSV import/export round trip & formula-injection guard passed.');
+
+  console.log('\nAll 15 Enterprise test suites passed with 100% success!');
 })();
