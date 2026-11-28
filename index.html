@@ -1,14 +1,18 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Apex Grade Studio & Official Report Card Suite</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;800;900&family=Inter:wght@400;500;600;700;800&family=Fira+Code:wght@500;600&display=swap" rel="stylesheet">
+  <link
+    href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;800;900&family=Inter:wght@400;500;600;700;800&family=Fira+Code:wght@500;600&display=swap"
+    rel="stylesheet">
   <link rel="stylesheet" href="css/style.css">
 </head>
+
 <body>
 
   <!-- Hidden CSV File Input -->
@@ -17,7 +21,7 @@
   <!-- Application Header & Top Navigation Bar -->
   <header class="app-header">
     <div class="container header-content">
-      
+
       <!-- Brand & Title -->
       <div class="brand-wrapper">
         <div class="brand-icon">🎓</div>
@@ -52,7 +56,9 @@
       <!-- Utility & Authentication Actions -->
       <div class="header-actions">
         <!-- Quick Switch Student Dropdown -->
-        <select id="student-selector-dropdown" class="form-control" style="width: auto; max-width: 170px; padding: 0.35rem 0.6rem; font-size: 0.8rem;" title="Switch active student">
+        <select id="student-selector-dropdown" class="form-control"
+          style="width: auto; max-width: 170px; padding: 0.35rem 0.6rem; font-size: 0.8rem;"
+          title="Switch active student">
           <!-- Populated dynamically -->
         </select>
 
@@ -69,7 +75,8 @@
         </button>
 
         <!-- Official Email Delivery Center / Live Inbox -->
-        <button class="btn btn-outline btn-icon" id="open-inbox-btn" title="Official Third-Party Delivery Inbox & Verification Codes" style="position: relative;">
+        <button class="btn btn-outline btn-icon" id="open-inbox-btn"
+          title="Official Third-Party Delivery Inbox & Verification Codes" style="position: relative;">
           📨
           <span class="inbox-counter-badge" id="inbox-badge-count" style="display: none;">0</span>
         </button>
@@ -117,12 +124,12 @@
            VIEW 1: INDIVIDUAL STUDENT STUDIO (Input Marks & Live Reactive Dashboard)
            =================================================================== -->
       <section id="studio-panel" class="view-panel active" role="tabpanel" aria-labelledby="tab-studio">
-        
+
         <div class="studio-grid">
-          
+
           <!-- Left Forms Column -->
           <div class="studio-forms">
-            
+
             <!-- Student Bio Card -->
             <div class="card">
               <div class="card-header">
@@ -234,7 +241,8 @@
               </div>
 
               <!-- Studio Bottom Actions -->
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 1.25rem; flex-wrap: wrap; gap: 0.75rem;">
+              <div
+                style="display: flex; justify-content: space-between; align-items: center; margin-top: 1.25rem; flex-wrap: wrap; gap: 0.75rem;">
                 <button type="button" class="btn btn-outline" id="add-subject-btn-secondary">
                   ➕ Add Another Subject
                 </button>
@@ -291,9 +299,11 @@
                      CHALLENGE FEATURE CARDS: Strongest & Weakest Diagnostics
                      ============================================================== -->
                 <div style="margin-top: 0.75rem;">
-                  <div style="font-size: 0.75rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); margin-bottom: 0.5rem; display: flex; align-items: center; justify-content: space-between;">
+                  <div
+                    style="font-size: 0.75rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); margin-bottom: 0.5rem; display: flex; align-items: center; justify-content: space-between;">
                     <span>🏆 Subject Diagnostics</span>
-                    <span style="font-size: 0.68rem; background: var(--primary-50); color: var(--primary-600); padding: 0.1rem 0.4rem; border-radius: 4px;">Challenge</span>
+                    <span
+                      style="font-size: 0.68rem; background: var(--primary-50); color: var(--primary-600); padding: 0.1rem 0.4rem; border-radius: 4px;">Challenge</span>
                   </div>
 
                   <!-- Strongest Subject -->
@@ -320,7 +330,9 @@
                     </div>
                     <div class="challenge-subject-name" id="weakest-name">Calculating...</div>
                     <p class="challenge-advice" id="weakest-advice">Add subjects to evaluate focus areas.</p>
-                    <button type="button" class="btn btn-sm btn-outline" id="weakest-convert-task-btn" style="width: 100%; margin-top: 0.5rem; font-size: 0.75rem; border-color: rgba(239, 68, 68, 0.4); color: #dc2626; display: flex; align-items: center; justify-content: center; gap: 0.35rem;" title="Create an account-sandboxed study task for your weakest subject">
+                    <button type="button" class="btn btn-sm btn-outline" id="weakest-convert-task-btn"
+                      style="width: 100%; margin-top: 0.5rem; font-size: 0.75rem; border-color: rgba(239, 68, 68, 0.4); color: #dc2626; display: flex; align-items: center; justify-content: center; gap: 0.35rem;"
+                      title="Create an account-sandboxed study task for your weakest subject">
                       <span>⚡ Convert to Study Action Task</span>
                     </button>
                   </div>
@@ -328,7 +340,8 @@
 
                 <!-- Subject Breakdown Preview with Deviation -->
                 <div style="margin-top: 1rem;">
-                  <div style="font-size: 0.725rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); margin-bottom: 0.4rem;">
+                  <div
+                    style="font-size: 0.725rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); margin-bottom: 0.4rem;">
                     Curriculum Performance & Deviation
                   </div>
                   <div id="live-subject-bars" style="display: flex; flex-direction: column; gap: 0.5rem;">
@@ -350,7 +363,7 @@
            VIEW: ACADEMIC STUDY TASKS & ACTION GOALS (SANDBOXED PER USER)
            =================================================================== -->
       <section id="tasks-panel" class="view-panel" role="tabpanel" aria-labelledby="tab-tasks">
-        
+
         <!-- Sandboxed Account Banner & KPI Dashboard -->
         <div class="tasks-banner-card card">
           <div class="tasks-banner-content">
@@ -359,7 +372,9 @@
             </div>
             <h2>📋 Academic Study Tasks & Action Goals</h2>
             <p>
-              Each account has its own completely isolated sandbox. Every task, deadline, and diagnostic goal created here belongs strictly to <strong id="tasks-user-owner-name">your account</strong> and is never visible to other students or faculty.
+              Each account has its own completely isolated sandbox. Every task, deadline, and diagnostic goal created
+              here belongs strictly to <strong id="tasks-user-owner-name">your account</strong> and is never visible to
+              other students or faculty.
             </p>
           </div>
           <div class="tasks-stats-grid">
@@ -384,13 +399,15 @@
 
         <!-- Task Creator Form -->
         <div class="card" style="margin-top: 1.25rem;">
-          <h3 style="font-size: 1.05rem; font-weight: 800; margin-bottom: 0.85rem; display: flex; align-items: center; gap: 0.5rem;">
+          <h3
+            style="font-size: 1.05rem; font-weight: 800; margin-bottom: 0.85rem; display: flex; align-items: center; gap: 0.5rem;">
             <span>➕</span> Add Sandboxed Academic Task
           </h3>
           <form id="task-create-form" class="task-create-grid">
             <div class="form-group form-col-wide">
               <label class="form-label" for="task-input-title">Task Description / Study Objective *</label>
-              <input type="text" id="task-input-title" class="form-control" placeholder="e.g. Master Calculus formulas & complete practice test" required>
+              <input type="text" id="task-input-title" class="form-control"
+                placeholder="e.g. Master Calculus formulas & complete practice test" required>
             </div>
             <div class="form-group">
               <label class="form-label" for="task-input-subject">Enrolled Subject</label>
@@ -422,13 +439,18 @@
         <div class="card" style="margin-top: 1.25rem;">
           <div class="task-filter-row">
             <div class="task-filter-pills" id="task-filter-pills">
-              <button type="button" class="task-pill-btn active" data-filter="all">All (<span id="task-cnt-all">0</span>)</button>
-              <button type="button" class="task-pill-btn" data-filter="pending">Pending (<span id="task-cnt-pending">0</span>)</button>
-              <button type="button" class="task-pill-btn" data-filter="completed">Completed (<span id="task-cnt-completed">0</span>)</button>
-              <button type="button" class="task-pill-btn" data-filter="high">High Priority (<span id="task-cnt-high">0</span>)</button>
+              <button type="button" class="task-pill-btn active" data-filter="all">All (<span
+                  id="task-cnt-all">0</span>)</button>
+              <button type="button" class="task-pill-btn" data-filter="pending">Pending (<span
+                  id="task-cnt-pending">0</span>)</button>
+              <button type="button" class="task-pill-btn" data-filter="completed">Completed (<span
+                  id="task-cnt-completed">0</span>)</button>
+              <button type="button" class="task-pill-btn" data-filter="high">High Priority (<span
+                  id="task-cnt-high">0</span>)</button>
             </div>
             <div class="task-search-wrapper">
-              <input type="text" id="task-search-input" class="form-control" placeholder="🔍 Search tasks..." style="padding: 0.35rem 0.65rem; font-size: 0.85rem; width: 220px;">
+              <input type="text" id="task-search-input" class="form-control" placeholder="🔍 Search tasks..."
+                style="padding: 0.35rem 0.65rem; font-size: 0.85rem; width: 220px;">
             </div>
           </div>
 
@@ -444,7 +466,7 @@
            VIEW 2: CLASSROOM GRADEBOOK & COHORT ROSTER
            =================================================================== -->
       <section id="roster-panel" class="view-panel" role="tabpanel" aria-labelledby="tab-roster">
-        
+
         <!-- Cohort Statistical Metrics Banner -->
         <div class="roster-stats-banner">
           <div class="roster-stat-card">
@@ -489,9 +511,10 @@
               <h3 class="card-title">👥 Student Roster & Gradebook</h3>
               <p class="card-subtitle">Manage class records, view ranks, and batch generate report cards</p>
             </div>
-            
+
             <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
-              <input type="text" id="roster-search-input" class="form-control" style="width: 220px;" placeholder="🔍 Search student or roll...">
+              <input type="text" id="roster-search-input" class="form-control" style="width: 220px;"
+                placeholder="🔍 Search student or roll...">
               <button type="button" class="btn btn-outline btn-sm" id="import-csv-btn">
                 📂 Import CSV
               </button>
@@ -535,17 +558,18 @@
            VIEW 3: OFFICIAL REPORT CARD SHEET (Multi-Template & Anti-Tamper)
            =================================================================== -->
       <section id="report-card-panel" class="view-panel" role="tabpanel" aria-labelledby="tab-report">
-        
+
         <!-- Report Card Customization & Actions Toolbar -->
         <div class="preset-toolbar no-print" style="margin-bottom: 1.5rem;">
           <div class="preset-group">
             <button type="button" class="btn btn-outline" id="rc-back-btn">
               ← Edit Marks
             </button>
-            
+
             <!-- Template Selector -->
             <label style="font-size: 0.8rem; font-weight: 700; margin-left: 0.5rem;">Template:</label>
-            <select id="template-select-dropdown" class="form-control" style="width: auto; padding: 0.35rem 0.65rem; font-size: 0.8rem;">
+            <select id="template-select-dropdown" class="form-control"
+              style="width: auto; padding: 0.35rem 0.65rem; font-size: 0.8rem;">
               <option value="ivy">🏛️ Ivy Prestige (Classic Navy/Gold)</option>
               <option value="modern">🏢 Modern Executive (Minimalist)</option>
               <option value="stem">🔬 STEM Apex (Tech Accent)</option>
@@ -553,7 +577,8 @@
 
             <!-- Remarks Tone Selector -->
             <label style="font-size: 0.8rem; font-weight: 700; margin-left: 0.5rem;">Comment Tone:</label>
-            <select id="remarks-tone-dropdown" class="form-control" style="width: auto; padding: 0.35rem 0.65rem; font-size: 0.8rem;">
+            <select id="remarks-tone-dropdown" class="form-control"
+              style="width: auto; padding: 0.35rem 0.65rem; font-size: 0.8rem;">
               <option value="balanced">Balanced & Constructive</option>
               <option value="encouraging">Encouraging & Inspiring</option>
               <option value="rigorous">Rigorous Academic</option>
@@ -581,7 +606,7 @@
 
         <!-- The Report Card Certificate -->
         <div class="report-card-wrapper tpl-ivy" id="printable-report-card">
-          
+
           <!-- Header -->
           <div class="rc-header">
             <div class="rc-school-emblem">🏛️</div>
@@ -727,7 +752,7 @@
            =================================================================== -->
       <section id="learning-panel" class="view-panel" role="tabpanel" aria-labelledby="tab-learn">
         <div style="max-width: 900px; margin: 0 auto;">
-          
+
           <div style="margin-bottom: 2rem; text-align: center;">
             <h2 style="font-size: 1.8rem; font-weight: 800; margin-bottom: 0.5rem;">
               🎓 Educational Engineering & AI Prompting Guide
@@ -744,18 +769,19 @@
               1. Writing Detailed Prompts for AI Coding Tools
             </h3>
             <p style="color: var(--text-muted); margin-bottom: 0.85rem;">
-              Vague prompts produce toy applications. Enterprise-grade prompts enforce type safety, mathematical edge cases, and separation of concerns.
+              Vague prompts produce toy applications. Enterprise-grade prompts enforce type safety, mathematical edge
+              cases, and separation of concerns.
             </p>
             <div class="code-snippet">
-Master Prompt Blueprint:
-"Architect a production-grade Student Grade & Report Card platform:
-1. Module 1 (calculator.js): Support weighted GPAs, configurable grading scales
-   (US 4.0, CBSE 10-point, UK Honours), and cohort analytics (mean, median, histogram).
-2. Module 2 (validator.js): Defensive parser handling CSV rosters and numerical bounds.
-3. Module 3 (auth.js): SHA-256 cryptographic authentication, multi-role RBAC,
-   6-digit OTP verification, and password reset workflows.
-4. Module 4 (Challenge Feature): O(N) detection of strongest & weakest subjects,
-   computing score deficits and tailored 30-min recovery action plans."
+              Master Prompt Blueprint:
+              "Architect a production-grade Student Grade & Report Card platform:
+              1. Module 1 (calculator.js): Support weighted GPAs, configurable grading scales
+              (US 4.0, CBSE 10-point, UK Honours), and cohort analytics (mean, median, histogram).
+              2. Module 2 (validator.js): Defensive parser handling CSV rosters and numerical bounds.
+              3. Module 3 (auth.js): SHA-256 cryptographic authentication, multi-role RBAC,
+              6-digit OTP verification, and password reset workflows.
+              4. Module 4 (Challenge Feature): O(N) detection of strongest & weakest subjects,
+              computing score deficits and tailored 30-min recovery action plans."
             </div>
           </div>
 
@@ -769,10 +795,14 @@ Master Prompt Blueprint:
               How this application safeguards against invalid data:
             </p>
             <ul style="padding-left: 1.5rem; color: var(--text-muted); line-height: 1.8; font-size: 0.875rem;">
-              <li><strong>Zero-Division Guard:</strong> Evaluates <code>(obtained / max) * 100</code> only when <code>max &gt; 0</code>; defaults to 0 otherwise.</li>
-              <li><strong>Boundary Enforcements:</strong> Rejects negative marks (<code>obtained &lt; 0</code>) and impossible scores (<code>obtained &gt; max</code>).</li>
-              <li><strong>Password Complexity:</strong> Enforces minimum 8 characters, uppercase, numbers, and symbols with live visual strength bars.</li>
-              <li><strong>6-Digit OTP Validation:</strong> Enforces exact matching, expiration timestamps, and anti-replay guards.</li>
+              <li><strong>Zero-Division Guard:</strong> Evaluates <code>(obtained / max) * 100</code> only when
+                <code>max &gt; 0</code>; defaults to 0 otherwise.</li>
+              <li><strong>Boundary Enforcements:</strong> Rejects negative marks (<code>obtained &lt; 0</code>) and
+                impossible scores (<code>obtained &gt; max</code>).</li>
+              <li><strong>Password Complexity:</strong> Enforces minimum 8 characters, uppercase, numbers, and symbols
+                with live visual strength bars.</li>
+              <li><strong>6-Digit OTP Validation:</strong> Enforces exact matching, expiration timestamps, and
+                anti-replay guards.</li>
             </ul>
           </div>
 
@@ -783,22 +813,23 @@ Master Prompt Blueprint:
               3. Implementing Conditions, Loops, Functions & Calculations
             </h3>
             <div class="code-snippet">
-// Weighted Cumulative GPA Calculation
-function calculateWeightedGPA(evaluatedSubjects) {
-  let totalPoints = 0;
-  let totalCredits = 0;
-  for (const s of evaluatedSubjects) {
-    totalPoints += s.gpa * s.credits;
-    totalCredits += s.credits;
-  }
-  return totalCredits &gt; 0 ? (totalPoints / totalCredits) : 0.0;
-}
+              // Weighted Cumulative GPA Calculation
+              function calculateWeightedGPA(evaluatedSubjects) {
+              let totalPoints = 0;
+              let totalCredits = 0;
+              for (const s of evaluatedSubjects) {
+              totalPoints += s.gpa * s.credits;
+              totalCredits += s.credits;
+              }
+              return totalCredits &gt; 0 ? (totalPoints / totalCredits) : 0.0;
+              }
             </div>
           </div>
 
           <!-- Pillar 4: Challenge Breakdown -->
           <div class="learn-card">
-            <span class="learn-tag" style="background: var(--warning-bg); color: var(--warning-text);">Challenge Deep Dive</span>
+            <span class="learn-tag" style="background: var(--warning-bg); color: var(--warning-text);">Challenge Deep
+              Dive</span>
             <h3 style="font-size: 1.2rem; font-weight: 700; margin-bottom: 0.5rem;">
               4. Challenge Feature: Strongest & Weakest Diagnostics
             </h3>
@@ -806,9 +837,12 @@ function calculateWeightedGPA(evaluatedSubjects) {
               Beyond identifying highest and lowest marks, this real-world implementation computes:
             </p>
             <ul style="padding-left: 1.5rem; color: var(--text-muted); line-height: 1.8; font-size: 0.875rem;">
-              <li><strong>Target Deficit:</strong> Exact percentage needed to cross into the next letter grade tier.</li>
-              <li><strong>Personal Mean Deviation (&Delta;):</strong> Compares subject scores against the student's personal overall percentage.</li>
-              <li><strong>Multi-Subject Ties:</strong> Correctly recognizes when multiple subjects tie for top or bottom positions.</li>
+              <li><strong>Target Deficit:</strong> Exact percentage needed to cross into the next letter grade tier.
+              </li>
+              <li><strong>Personal Mean Deviation (&Delta;):</strong> Compares subject scores against the student's
+                personal overall percentage.</li>
+              <li><strong>Multi-Subject Ties:</strong> Correctly recognizes when multiple subjects tie for top or bottom
+                positions.</li>
             </ul>
           </div>
 
@@ -819,12 +853,16 @@ function calculateWeightedGPA(evaluatedSubjects) {
               5. Multi-Tenant Account Sandboxing & Task Isolation
             </h3>
             <p style="color: var(--text-muted); margin-bottom: 0.85rem;">
-              Naive apps leak data across accounts through shared local stores. This system enforces strict user sandboxing:
+              Naive apps leak data across accounts through shared local stores. This system enforces strict user
+              sandboxing:
             </p>
             <ul style="padding-left: 1.5rem; color: var(--text-muted); line-height: 1.8; font-size: 0.875rem;">
-              <li><strong>Zero Cross-Account Leakage:</strong> Every user account is sandboxed under <code>gradeapp_sandbox_usr_&lt;id&gt;</code>.</li>
-              <li><strong>Account-Bound Study Tasks:</strong> Users track personal academic goals, homework, and recovery tasks isolated to their login.</li>
-              <li><strong>1-Click Diagnostic Actions:</strong> Directly convert weakest subject insights into account-saved action tasks.</li>
+              <li><strong>Zero Cross-Account Leakage:</strong> Every user account is sandboxed under
+                <code>gradeapp_sandbox_usr_&lt;id&gt;</code>.</li>
+              <li><strong>Account-Bound Study Tasks:</strong> Users track personal academic goals, homework, and
+                recovery tasks isolated to their login.</li>
+              <li><strong>1-Click Diagnostic Actions:</strong> Directly convert weakest subject insights into
+                account-saved action tasks.</li>
             </ul>
           </div>
 
@@ -839,7 +877,8 @@ function calculateWeightedGPA(evaluatedSubjects) {
             </p>
             <ul style="padding-left: 1.5rem; color: var(--text-muted); line-height: 1.8; font-size: 0.875rem;">
               <li><strong>Multi-Provider Support:</strong> Plug-and-play EmailJS REST API and Resend API.</li>
-              <li><strong>Interactive Live Delivery Center:</strong> Built-in zero-config inbox viewer modal to preview HTML emails and test OTP flows offline.</li>
+              <li><strong>Interactive Live Delivery Center:</strong> Built-in zero-config inbox viewer modal to preview
+                HTML emails and test OTP flows offline.</li>
             </ul>
           </div>
 
@@ -860,7 +899,7 @@ function calculateWeightedGPA(evaluatedSubjects) {
       </div>
 
       <div class="modal-body">
-        
+
         <!-- Auth Navigation Tabs -->
         <div class="auth-nav-tabs" id="auth-nav-tabs">
           <button type="button" class="auth-nav-btn active" id="auth-tab-signin" data-subpanel="auth-sub-signin">
@@ -872,14 +911,17 @@ function calculateWeightedGPA(evaluatedSubjects) {
         </div>
 
         <!-- Alert Banner for Auth Feedback -->
-        <div id="auth-alert-box" style="display: none; padding: 0.75rem 1rem; border-radius: var(--radius-md); font-size: 0.825rem; margin-bottom: 1rem;"></div>
+        <div id="auth-alert-box"
+          style="display: none; padding: 0.75rem 1rem; border-radius: var(--radius-md); font-size: 0.825rem; margin-bottom: 1rem;">
+        </div>
 
         <!-- SUBPANEL 1: SIGN IN (LOGIN) -->
         <div id="auth-sub-signin" class="auth-subpanel">
-          
+
           <!-- One-Click Demo Logins -->
           <div class="demo-accounts-strip">
-            <div style="font-size: 0.75rem; font-weight: 700; color: var(--text-muted);">⚡ Instant One-Click Demo Sign In:</div>
+            <div style="font-size: 0.75rem; font-weight: 700; color: var(--text-muted);">⚡ Instant One-Click Demo Sign
+              In:</div>
             <div>
               <button type="button" class="demo-account-chip" id="demo-login-faculty">
                 👨‍🏫 Faculty (Prof. Holloway)
@@ -896,22 +938,28 @@ function calculateWeightedGPA(evaluatedSubjects) {
           <form id="signin-form">
             <div class="form-group" style="margin-bottom: 0.85rem;">
               <label class="form-label" for="signin-email">Email Address</label>
-              <input type="email" id="signin-email" class="form-control" placeholder="name@institution.edu" value="teacher@apex.edu" required>
+              <input type="email" id="signin-email" class="form-control" placeholder="name@institution.edu"
+                value="teacher@apex.edu" required>
             </div>
 
             <div class="form-group" style="margin-bottom: 0.85rem;">
               <div style="display: flex; justify-content: space-between; align-items: center;">
                 <label class="form-label" for="signin-password" style="margin: 0;">Password</label>
-                <a href="#" id="link-forgot-password" style="font-size: 0.75rem; color: var(--primary-600); text-decoration: none; font-weight: 600;">Forgot Password?</a>
+                <a href="#" id="link-forgot-password"
+                  style="font-size: 0.75rem; color: var(--primary-600); text-decoration: none; font-weight: 600;">Forgot
+                  Password?</a>
               </div>
               <div class="password-input-wrapper">
-                <input type="password" id="signin-password" class="form-control" placeholder="••••••••" value="Password123!" required>
-                <button type="button" class="password-toggle-btn" data-target="signin-password" title="Show/Hide Password">👁️</button>
+                <input type="password" id="signin-password" class="form-control" placeholder="••••••••"
+                  value="Password123!" required>
+                <button type="button" class="password-toggle-btn" data-target="signin-password"
+                  title="Show/Hide Password">👁️</button>
               </div>
             </div>
 
             <div style="display: flex; align-items: center; justify-content: space-between; margin: 1rem 0;">
-              <label style="display: flex; align-items: center; gap: 0.4rem; font-size: 0.8rem; cursor: pointer; color: var(--text-muted);">
+              <label
+                style="display: flex; align-items: center; gap: 0.4rem; font-size: 0.8rem; cursor: pointer; color: var(--text-muted);">
                 <input type="checkbox" id="signin-remember" checked>
                 <span>Remember this device</span>
               </label>
@@ -933,8 +981,10 @@ function calculateWeightedGPA(evaluatedSubjects) {
             </div>
 
             <div class="form-group" style="margin-bottom: 0.75rem;">
-              <label class="form-label" for="signup-email">Official Institutional Email <span class="req">*</span></label>
-              <input type="email" id="signup-email" class="form-control" placeholder="jordan.reed@university.edu" required>
+              <label class="form-label" for="signup-email">Official Institutional Email <span
+                  class="req">*</span></label>
+              <input type="email" id="signup-email" class="form-control" placeholder="jordan.reed@university.edu"
+                required>
             </div>
 
             <div class="form-grid-2" style="margin-bottom: 0.75rem;">
@@ -959,7 +1009,8 @@ function calculateWeightedGPA(evaluatedSubjects) {
             <div class="form-group" style="margin-bottom: 0.75rem;">
               <label class="form-label" for="signup-password">Password (min 8 chars) <span class="req">*</span></label>
               <div class="password-input-wrapper">
-                <input type="password" id="signup-password" class="form-control" placeholder="Create strong password" required>
+                <input type="password" id="signup-password" class="form-control" placeholder="Create strong password"
+                  required>
                 <button type="button" class="password-toggle-btn" data-target="signup-password">👁️</button>
               </div>
               <!-- Live Password Strength Meter -->
@@ -975,9 +1026,11 @@ function calculateWeightedGPA(evaluatedSubjects) {
             </div>
 
             <div class="form-group" style="margin-bottom: 1rem;">
-              <label class="form-label" for="signup-confirm-password">Confirm Password <span class="req">*</span></label>
+              <label class="form-label" for="signup-confirm-password">Confirm Password <span
+                  class="req">*</span></label>
               <div class="password-input-wrapper">
-                <input type="password" id="signup-confirm-password" class="form-control" placeholder="Re-enter password" required>
+                <input type="password" id="signup-confirm-password" class="form-control" placeholder="Re-enter password"
+                  required>
                 <button type="button" class="password-toggle-btn" data-target="signup-confirm-password">👁️</button>
               </div>
             </div>
@@ -990,29 +1043,36 @@ function calculateWeightedGPA(evaluatedSubjects) {
 
         <!-- SUBPANEL 3: FORGOT PASSWORD REQUEST -->
         <div id="auth-sub-forgot" class="auth-subpanel" style="display: none;">
-          <div style="background: var(--bg-card-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 0.65rem 0.85rem; margin-bottom: 0.85rem; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.4rem;">
-            <div style="font-size: 0.75rem; font-weight: 700; color: var(--text-muted); display: flex; align-items: center; gap: 0.35rem;">
+          <div
+            style="background: var(--bg-card-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 0.65rem 0.85rem; margin-bottom: 0.85rem; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.4rem;">
+            <div
+              style="font-size: 0.75rem; font-weight: 700; color: var(--text-muted); display: flex; align-items: center; gap: 0.35rem;">
               <span>🌐</span>
-              <span>Gateway: <strong id="forgot-gateway-badge" style="color: var(--primary-600);">Official Third-Party Service</strong></span>
+              <span>Gateway: <strong id="forgot-gateway-badge" style="color: var(--primary-600);">Official Third-Party
+                  Service</strong></span>
             </div>
-            <button type="button" class="btn btn-outline btn-sm" id="btn-config-gateway-inline" style="padding: 0.15rem 0.5rem; font-size: 0.72rem;">
+            <button type="button" class="btn btn-outline btn-sm" id="btn-config-gateway-inline"
+              style="padding: 0.15rem 0.5rem; font-size: 0.72rem;">
               ⚙️ Provider Config
             </button>
           </div>
 
           <p style="font-size: 0.825rem; color: var(--text-muted); margin-bottom: 1rem;">
-            Enter your registered institutional email address. An official 6-digit verification code will be dispatched to your inbox via third-party email gateway to verify and complete the password setup.
+            Enter your registered institutional email address. An official 6-digit verification code will be dispatched
+            to your inbox via third-party email gateway to verify and complete the password setup.
           </p>
           <form id="forgot-form">
             <div class="form-group" style="margin-bottom: 1rem;">
               <label class="form-label" for="forgot-email">Account Email Address</label>
-              <input type="email" id="forgot-email" class="form-control" placeholder="name@institution.edu" value="teacher@apex.edu" required>
+              <input type="email" id="forgot-email" class="form-control" placeholder="name@institution.edu"
+                value="teacher@apex.edu" required>
             </div>
             <button type="submit" class="btn btn-primary" style="width: 100%; padding: 0.7rem;" id="forgot-submit-btn">
               Dispatch Verification Code via Email Gateway →
             </button>
             <div style="text-align: center; margin-top: 1rem;">
-              <a href="#" class="back-to-signin-link" style="font-size: 0.8rem; color: var(--text-muted); text-decoration: none;">← Back to Sign In</a>
+              <a href="#" class="back-to-signin-link"
+                style="font-size: 0.8rem; color: var(--text-muted); text-decoration: none;">← Back to Sign In</a>
             </div>
           </form>
         </div>
@@ -1028,14 +1088,17 @@ function calculateWeightedGPA(evaluatedSubjects) {
           </div>
 
           <!-- Demo Helper Banner for Security Code Display -->
-          <div id="otp-demo-hint-box" style="background: var(--info-bg); border: 1px solid var(--info-border); color: var(--info-text); border-radius: var(--radius-md); padding: 0.6rem 0.85rem; font-size: 0.8rem; margin-bottom: 1rem; text-align: center;">
+          <div id="otp-demo-hint-box"
+            style="background: var(--info-bg); border: 1px solid var(--info-border); color: var(--info-text); border-radius: var(--radius-md); padding: 0.6rem 0.85rem; font-size: 0.8rem; margin-bottom: 1rem; text-align: center;">
             <span>Simulated Security Code: </span>
-            <strong id="otp-code-hint" style="font-family: var(--font-mono); font-size: 1.1rem; letter-spacing: 0.1em; color: var(--primary-700);">------</strong>
+            <strong id="otp-code-hint"
+              style="font-family: var(--font-mono); font-size: 1.1rem; letter-spacing: 0.1em; color: var(--primary-700);">------</strong>
           </div>
 
           <form id="otp-form">
             <div class="otp-inputs-grid" id="otp-boxes-grid">
-              <input type="text" maxlength="1" class="otp-box" data-idx="0" inputmode="numeric" autocomplete="one-time-code" autofocus>
+              <input type="text" maxlength="1" class="otp-box" data-idx="0" inputmode="numeric"
+                autocomplete="one-time-code" autofocus>
               <input type="text" maxlength="1" class="otp-box" data-idx="1" inputmode="numeric">
               <input type="text" maxlength="1" class="otp-box" data-idx="2" inputmode="numeric">
               <input type="text" maxlength="1" class="otp-box" data-idx="3" inputmode="numeric">
@@ -1048,7 +1111,8 @@ function calculateWeightedGPA(evaluatedSubjects) {
             </button>
 
             <div style="text-align: center; margin-top: 1rem;">
-              <a href="#" class="back-to-signin-link" style="font-size: 0.8rem; color: var(--text-muted); text-decoration: none;">← Cancel / Return</a>
+              <a href="#" class="back-to-signin-link"
+                style="font-size: 0.8rem; color: var(--text-muted); text-decoration: none;">← Cancel / Return</a>
             </div>
           </form>
         </div>
@@ -1065,7 +1129,8 @@ function calculateWeightedGPA(evaluatedSubjects) {
             <div class="form-group" style="margin-bottom: 0.85rem;">
               <label class="form-label" for="reset-new-password">New Password (min 8 chars)</label>
               <div class="password-input-wrapper">
-                <input type="password" id="reset-new-password" class="form-control" placeholder="New strong password" required>
+                <input type="password" id="reset-new-password" class="form-control" placeholder="New strong password"
+                  required>
                 <button type="button" class="password-toggle-btn" data-target="reset-new-password">👁️</button>
               </div>
             </div>
@@ -1073,7 +1138,8 @@ function calculateWeightedGPA(evaluatedSubjects) {
             <div class="form-group" style="margin-bottom: 1.25rem;">
               <label class="form-label" for="reset-confirm-password">Confirm New Password</label>
               <div class="password-input-wrapper">
-                <input type="password" id="reset-confirm-password" class="form-control" placeholder="Re-enter new password" required>
+                <input type="password" id="reset-confirm-password" class="form-control"
+                  placeholder="Re-enter new password" required>
                 <button type="button" class="password-toggle-btn" data-target="reset-confirm-password">👁️</button>
               </div>
             </div>
@@ -1192,30 +1258,37 @@ function calculateWeightedGPA(evaluatedSubjects) {
       <div class="modal-header">
         <div style="display: flex; align-items: center; gap: 0.5rem;">
           <h3 class="card-title" id="inbox-modal-title">📨 Live Email Delivery Center</h3>
-          <span class="brand-badge" style="background: var(--primary-50); color: var(--primary-600);">Third-Party Gateway</span>
+          <span class="brand-badge" style="background: var(--primary-50); color: var(--primary-600);">Third-Party
+            Gateway</span>
         </div>
         <button type="button" class="btn btn-outline btn-sm" id="close-inbox-modal-btn">✕</button>
       </div>
 
       <div class="modal-body" style="padding: 1.25rem;">
-        <div style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 1rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
+        <div
+          style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 1rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
           <span>Official outgoing messages dispatched via EmailJS, Resend, or Managed Academic Carrier.</span>
           <button type="button" class="btn btn-outline btn-sm" id="btn-open-gateway-settings-from-inbox">
             ⚙️ Gateway Settings
           </button>
         </div>
 
-        <div style="display: grid; grid-template-columns: 240px 1fr; gap: 1rem; min-height: 380px; border: 1px solid var(--border-color); border-radius: var(--radius-md); overflow: hidden;">
+        <div
+          style="display: grid; grid-template-columns: 240px 1fr; gap: 1rem; min-height: 380px; border: 1px solid var(--border-color); border-radius: var(--radius-md); overflow: hidden;">
           <!-- Dispatched Email List Sidebar -->
-          <div style="border-right: 1px solid var(--border-color); background: var(--bg-card-subtle); overflow-y: auto; max-height: 480px;" id="inbox-email-list">
+          <div
+            style="border-right: 1px solid var(--border-color); background: var(--bg-card-subtle); overflow-y: auto; max-height: 480px;"
+            id="inbox-email-list">
             <!-- Rendered dynamically -->
           </div>
 
           <!-- Email Full Content Viewer -->
-          <div style="display: flex; flex-direction: column; background: #ffffff; overflow-y: auto; max-height: 480px;" id="inbox-email-viewer">
+          <div style="display: flex; flex-direction: column; background: #ffffff; overflow-y: auto; max-height: 480px;"
+            id="inbox-email-viewer">
             <div style="padding: 2rem; text-align: center; color: var(--text-muted); margin: auto;">
               <div style="font-size: 2.2rem; margin-bottom: 0.5rem;">📬</div>
-              <p style="font-size: 0.875rem;">Select an email on the left or send a verification code to inspect delivery.</p>
+              <p style="font-size: 0.875rem;">Select an email on the left or send a verification code to inspect
+                delivery.</p>
             </div>
           </div>
         </div>
@@ -1244,7 +1317,9 @@ function calculateWeightedGPA(evaluatedSubjects) {
 
       <div class="modal-body">
         <p style="font-size: 0.825rem; color: var(--text-muted); margin-bottom: 1rem;">
-          Connect your official third-party delivery provider to send real password reset codes and academic notifications. By default, the <strong>Official Managed Gateway</strong> handles instant verified deliveries with full HTML previews.
+          Connect your official third-party delivery provider to send real password reset codes and academic
+          notifications. By default, the <strong>Official Managed Gateway</strong> handles instant verified deliveries
+          with full HTML previews.
         </p>
 
         <div class="form-group" style="margin-bottom: 1rem;">
@@ -1257,8 +1332,10 @@ function calculateWeightedGPA(evaluatedSubjects) {
         </div>
 
         <!-- EmailJS Fields -->
-        <div id="cfg-group-emailjs" style="display: none; background: var(--bg-card-subtle); padding: 1rem; border-radius: var(--radius-md); border: 1px solid var(--border-color); margin-bottom: 1rem;">
-          <div style="font-size: 0.75rem; font-weight: 700; color: var(--primary-600); margin-bottom: 0.5rem;">EMAILJS CREDENTIALS (from emailjs.com):</div>
+        <div id="cfg-group-emailjs"
+          style="display: none; background: var(--bg-card-subtle); padding: 1rem; border-radius: var(--radius-md); border: 1px solid var(--border-color); margin-bottom: 1rem;">
+          <div style="font-size: 0.75rem; font-weight: 700; color: var(--primary-600); margin-bottom: 0.5rem;">EMAILJS
+            CREDENTIALS (from emailjs.com):</div>
           <div class="form-group" style="margin-bottom: 0.65rem;">
             <label class="form-label" for="cfg-emailjs-service">Service ID</label>
             <input type="text" id="cfg-emailjs-service" class="form-control" placeholder="e.g. service_xxxxxx">
@@ -1274,8 +1351,10 @@ function calculateWeightedGPA(evaluatedSubjects) {
         </div>
 
         <!-- Resend Fields -->
-        <div id="cfg-group-resend" style="display: none; background: var(--bg-card-subtle); padding: 1rem; border-radius: var(--radius-md); border: 1px solid var(--border-color); margin-bottom: 1rem;">
-          <div style="font-size: 0.75rem; font-weight: 700; color: var(--primary-600); margin-bottom: 0.5rem;">RESEND API CREDENTIALS (from resend.com):</div>
+        <div id="cfg-group-resend"
+          style="display: none; background: var(--bg-card-subtle); padding: 1rem; border-radius: var(--radius-md); border: 1px solid var(--border-color); margin-bottom: 1rem;">
+          <div style="font-size: 0.75rem; font-weight: 700; color: var(--primary-600); margin-bottom: 0.5rem;">RESEND
+            API CREDENTIALS (from resend.com):</div>
           <div class="form-group" style="margin-bottom: 0.65rem;">
             <label class="form-label" for="cfg-resend-apikey">API Key</label>
             <input type="password" id="cfg-resend-apikey" class="form-control" placeholder="re_xxxxxxxxx">
@@ -1313,4 +1392,5 @@ function calculateWeightedGPA(evaluatedSubjects) {
   <script src="js/storage.js"></script>
   <script src="js/app.js"></script>
 </body>
+
 </html>
