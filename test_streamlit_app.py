@@ -8,9 +8,12 @@ Skipped automatically when streamlit is not installed (the web app and CLI need 
 """
 
 import os
+import re
 import tempfile
 import unittest
 from unittest import mock
+
+from fake_smtp import FakeSMTPServer
 
 try:
     import streamlit as st
@@ -283,6 +286,93 @@ class TestRealEmailMode(UiTestCase):
         self.assertEqual(at.session_state["auth_step"], "main")
         self.assertTrue(any("not configured" in e.value for e in at.error))
         self.assertFalse(ab.GradeAppBackend().sign_in("eve@school.edu", "StrongPass123!")["success"])
+
+
+class TestEmailDeliveryUi(UiTestCase):
+    """What the user actually sees after creating an account, in demo, live and failing e-mail setups."""
+
+    def configure_smtp(self, server, **overrides):
+        values = dict(smtp_host=server.host, smtp_port=str(server.port), smtp_user=server.username, smtp_password=server.password, smtp_from="Apex <mailer@example.com>", smtp_security="none")
+        values.update(overrides)
+        ab.GradeAppBackend().save_gateway_config("smtp", **values)
+
+    def sign_up(self, at, email="ui.person@school.edu"):
+        at.text_input(key="su_name").input("Ui Person")
+        at.text_input(key="su_email").input(email)
+        at.selectbox(key="su_role").set_value("faculty")
+        at.text_input(key="su_pw").input("StrongPass123!")
+        at.button(key="su_submit").click().run()
+        self.assertFalse(at.exception, [e.value for e in at.exception])
+
+    def test_demo_mode_says_plainly_that_no_email_was_sent(self):
+        at = self.new_app()
+        self.assertTrue(any("no email is ever sent" in i.value for i in at.info))
+        self.sign_up(at)
+        self.assertEqual(at.session_state["auth_step"], "verify")
+        self.assertTrue(any("NO email was sent" in i.value for i in at.info))
+        self.assertFalse(any("was emailed" in s.value for s in at.success))
+        self.assertTrue(any("Delivery Center" in e.label for e in at.expander), "the code is reachable in the demo inbox")
+
+    def test_live_smtp_emails_the_code_and_does_not_display_it(self):
+        with FakeSMTPServer() as server:
+            self.configure_smtp(server)
+            at = self.new_app()
+            self.assertFalse(any("no email is ever sent" in i.value for i in at.info))
+            self.sign_up(at)
+            self.assertTrue(any("was emailed to ui.person@school.edu via SMTP" in s.value for s in at.success), [s.value for s in at.success])
+            self.assertFalse(any("Delivery Center" in e.label for e in at.expander), "an emailed code must not be shown in the app")
+            self.assertEqual(len(server.messages), 1)
+            plain, _ = server.parts(server.messages[0])
+            code = re.search(r"code is ([0-9]{6})", plain).group(1)
+            self.assertNotIn(code, " ".join(str(e.value) for e in at.get("code")), "code not rendered anywhere")
+            at.text_input[0].input(code)
+            find_button(at, "Verify").click().run()
+            self.assertFalse(at.exception, [e.value for e in at.exception])
+            self.assertEqual(at.session_state["auth_step"], "main")
+            self.assertTrue(ab.GradeAppBackend().sign_in("ui.person@school.edu", "StrongPass123!")["success"])
+
+    def test_failing_smtp_shows_the_providers_reason_and_keeps_the_user_unblocked(self):
+        with FakeSMTPServer() as server:
+            self.configure_smtp(server, smtp_password="wrong")
+            at = self.new_app()
+            self.sign_up(at)
+        errors = " ".join(e.value for e in at.error)
+        self.assertIn("could NOT be emailed to ui.person@school.edu", errors)
+        self.assertIn("rejected the login", errors)
+        self.assertTrue(any("Delivery Center" in e.label for e in at.expander))
+
+    def test_gateway_page_sends_a_real_test_email_and_reports_failure(self):
+        with mock.patch.dict(os.environ, {"APEX_SUPERADMINS": "admin@apex.edu"}):
+            with FakeSMTPServer() as server:
+                self.configure_smtp(server)
+                at = self.login("admin@apex.edu")
+                self.goto(at, GATEWAY)
+                self.assertTrue(any("Real e-mail is active via SMTP" in s.value for s in at.success))
+                at.text_input(key="gw_test_to").input("me@school.edu")
+                find_button(at, "🧪 Send test email").click().run()
+                self.assertFalse(at.exception, [e.value for e in at.exception])
+                self.assertTrue(any("accepted the message for me@school.edu" in s.value for s in at.success), [s.value for s in at.success])
+                self.assertEqual(server.messages[0]["To"], "me@school.edu")
+            find_button(at, "🧪 Send test email").click().run()  # the server is gone: the real reason is shown
+            self.assertTrue(any("SMTP failed" in e.value for e in at.error), [e.value for e in at.error])
+
+    def test_gateway_page_lets_a_superadmin_choose_and_save_smtp(self):
+        with mock.patch.dict(os.environ, {"APEX_SUPERADMINS": "admin@apex.edu"}):
+            at = self.login("admin@apex.edu")
+            self.goto(at, GATEWAY)
+            at.selectbox[0].set_value("smtp").run()
+            self.assertFalse(at.exception, [e.value for e in at.exception])
+            host, port, user, password, sender = at.text_input[0], at.text_input[1], at.text_input[2], at.text_input[3], at.text_input[4]
+            host.input("smtp.gmail.com")
+            port.input("587")
+            user.input("me@gmail.com")
+            password.input("abcd efgh ijkl mnop")
+            sender.input("Apex <me@gmail.com>")
+            find_button(at, "Save gateway").click().run()
+            self.assertFalse(at.exception, [e.value for e in at.exception])
+        cfg = ab.GradeAppBackend().get_gateway_config()
+        self.assertEqual((cfg["provider"], cfg["smtp_host"], cfg["smtp_port"], cfg["smtp_user"], cfg["smtp_password"]), ("smtp", "smtp.gmail.com", "587", "me@gmail.com", "abcd efgh ijkl mnop"))
+        self.assertTrue(ab.GradeAppBackend().gateway_is_live())
 
 
 @unittest.skipIf(AppTest is None, "streamlit is not installed")

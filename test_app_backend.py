@@ -17,11 +17,14 @@ import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import tempfile
 import unittest
 from unittest import mock
+
+from fake_smtp import FakeSMTPServer
 
 try:
     import app_backend as ab
@@ -442,6 +445,214 @@ class TestBackupSanitizer(unittest.TestCase):
         self.assertTrue(any("dropped subject" in n for n in notes))
         # the restored class is directly usable by the engine
         self.assertEqual(ab.evaluate_student_report(copy.deepcopy(mallory))["summary"]["subject_count"], ab.MAX_SUBJECTS_PER_STUDENT - 4)
+
+
+class TestRealProviders(BackendTestCase):
+    """The verification code must really leave the building: SMTP is tested against a real socket server."""
+
+    def smtp_config(self, server, **overrides):
+        values = dict(
+            smtp_host=server.host,
+            smtp_port=str(server.port),
+            smtp_user=server.username,
+            smtp_password=server.password,
+            smtp_from="Apex Academy <mailer@example.com>",
+            smtp_security="none",
+        )
+        values.update(overrides)
+        self.backend.save_gateway_config("smtp", **values)
+
+    def test_signup_code_really_arrives_by_smtp_and_verifies_the_account(self):
+        with FakeSMTPServer() as server:
+            self.smtp_config(server)
+            self.assertTrue(self.backend.gateway_is_live())
+            res = self.backend.sign_up("Mail Person", "mail.person@school.edu", "StrongPass123!", role="faculty")
+        self.assertTrue(res["success"], res)
+        self.assertTrue(res["delivery"]["external_sent"])
+        self.assertIsNone(res["delivery"]["error"])
+        self.assertIsNone(res["otp_code"], "an emailed code must not also be echoed to the screen")
+        self.assertEqual(len(server.messages), 1)
+        message = server.messages[0]
+        self.assertEqual(message["To"], "mail.person@school.edu")
+        self.assertEqual(server.envelopes[0][1], ["<mail.person@school.edu>"])
+        self.assertIn("Apex Academy", message["From"])
+        plain, html_part = server.parts(message)
+        code = re.search(r"code is ([0-9]{6})", plain).group(1)
+        self.assertIn(code, html_part)
+        self.assertIn(code, message["Subject"])
+        self.assertIn("Account Verification", message["Subject"])
+        self.assertEqual(self.backend.get_sent_emails("mail.person@school.edu"), [], "not kept in the demo inbox")
+        with self.backend._connect() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM sent_emails WHERE verification_code != ''").fetchone()[0], 0)
+        # the code from the mailbox is the one that works
+        self.assertTrue(self.backend.verify_signup_otp("mail.person@school.edu", code)["success"])
+
+    def test_password_reset_email_uses_reset_wording(self):
+        with FakeSMTPServer() as server:
+            self.smtp_config(server)
+            res = self.backend.request_password_reset("student@apex.edu")
+        self.assertTrue(res["delivery"]["external_sent"])
+        message = server.messages[0]
+        self.assertIn("Password Reset", message["Subject"])
+        plain, _ = server.parts(message)
+        code = re.search(r"code is ([0-9]{6})", plain).group(1)
+        self.assertTrue(self.backend.reset_password("student@apex.edu", code, "BrandNewPass456!")["success"])
+
+    def test_bad_password_is_reported_and_the_user_is_not_locked_out(self):
+        with FakeSMTPServer() as server:
+            self.smtp_config(server, smtp_password="wrong")
+            res = self.backend.sign_up("Mail Person", "mail.person@school.edu", "StrongPass123!")
+        delivery = res["delivery"]
+        self.assertFalse(delivery["external_sent"])
+        self.assertIn("rejected the login", delivery["error"])
+        self.assertIn("App Password", delivery["error"])
+        self.assertIn(delivery["error"], delivery["warning"])
+        self.assertEqual(server.messages, [])
+        self.assertIsNotNone(res["otp_code"], "demo-inbox fallback keeps the account recoverable")
+        self.assertTrue(self.backend.verify_signup_otp("mail.person@school.edu", res["otp_code"])["success"])
+
+    def test_refused_recipient_unreachable_server_and_missing_starttls(self):
+        with FakeSMTPServer(reject_recipients=True) as server:
+            self.smtp_config(server)
+            self.assertIn("refused the recipient", self.backend.request_password_reset("student@apex.edu")["delivery"]["error"])
+        with FakeSMTPServer() as server:
+            self.smtp_config(server, smtp_security="starttls")
+            error = self.backend.request_password_reset("student@apex.edu")["delivery"]["error"]
+            self.assertIn("does not support the selected security mode", error)
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            closed_port = probe.getsockname()[1]
+        self.backend.save_gateway_config("smtp", smtp_host="127.0.0.1", smtp_port=str(closed_port), smtp_security="none", smtp_from="a@b.co")
+        self.assertIn("Could not connect", self.backend.request_password_reset("student@apex.edu")["delivery"]["error"])
+        self.backend.save_gateway_config("smtp", smtp_host="127.0.0.1", smtp_port="not-a-number", smtp_from="a@b.co")
+        self.assertIn("not a number", self.backend.request_password_reset("student@apex.edu")["delivery"]["error"])
+
+    def test_incomplete_settings_name_what_is_missing(self):
+        self.backend.save_gateway_config("smtp", smtp_host="", smtp_user="me@gmail.com")
+        self.assertFalse(self.backend.gateway_is_live())
+        res = self.backend.request_password_reset("student@apex.edu")
+        self.assertFalse(res["delivery"]["external_sent"])
+        self.assertIn("SMTP host", res["delivery"]["error"])
+        self.assertIn("SMTP password", res["delivery"]["error"])
+        self.backend.save_gateway_config("emailjs", "svc", "", "")
+        self.assertIn("EmailJS template ID", self.backend.request_password_reset("student@apex.edu")["delivery"]["error"])
+
+    def test_environment_settings_activate_smtp_without_touching_the_database(self):
+        with FakeSMTPServer() as server:
+            env = {
+                "SMTP_HOST": server.host, "SMTP_PORT": str(server.port), "SMTP_USER": server.username,
+                "SMTP_PASSWORD": server.password, "SMTP_FROM": "mailer@example.com", "SMTP_SECURITY": "none",
+            }
+            with mock.patch.dict(os.environ, env):
+                self.assertEqual(self.backend.get_gateway_config()["provider"], "smtp")
+                self.assertTrue(self.backend.gateway_is_live())
+                res = self.backend.request_password_reset("student@apex.edu")
+        self.assertTrue(res["delivery"]["external_sent"])
+        self.assertEqual(server.messages[0]["To"], "student@apex.edu")
+        # an explicit choice in the database is not overridden by secrets
+        self.backend.save_gateway_config("emailjs", "s", "t", "k")
+        with mock.patch.dict(os.environ, {"SMTP_HOST": "smtp.example.com", "SMTP_FROM": "a@b.co"}):
+            self.assertEqual(self.backend.get_gateway_config()["provider"], "emailjs")
+
+    def test_send_test_email(self):
+        self.assertFalse(self.backend.send_test_email("a@b.co")["success"], "demo mode never sends mail")
+        with FakeSMTPServer() as server:
+            self.smtp_config(server)
+            self.assertFalse(self.backend.send_test_email("not-an-email")["success"])
+            result = self.backend.send_test_email("me@school.edu")
+            self.assertTrue(result["success"], result)
+            self.assertIn("me@school.edu", result["message"])
+            self.assertIn("delivery test", server.messages[0]["Subject"])
+            plain, html_part = server.parts(server.messages[0])
+            self.assertIn("test message", plain.lower())
+            self.assertEqual(self.backend.get_sent_emails("me@school.edu"), [])
+        failed = self.backend.send_test_email("me@school.edu")  # server is gone now
+        self.assertFalse(failed["success"])
+        self.assertIn("SMTP failed", failed["message"])
+
+    def test_resend_explains_the_unverified_domain_restriction(self):
+        self.backend.save_gateway_config("resend", resend_api_key="re_x")
+        body = {
+            "statusCode": 403,
+            "name": "validation_error",
+            "message": "You can only send testing emails to your own email address (owner@x.com). To send emails to other recipients, please verify a domain at resend.com/domains.",
+        }
+        with mock.patch.object(ab.requests, "post", return_value=mock.Mock(status_code=403, json=lambda: body, text=json.dumps(body))):
+            res = self.backend.sign_up("Resend Rae", "rae@school.edu", "StrongPass123!")
+        error = res["delivery"]["error"]
+        self.assertFalse(res["delivery"]["external_sent"])
+        self.assertIn("verify a domain", error)
+        self.assertIn("SMTP", error)
+        with mock.patch.object(ab.requests, "post", return_value=mock.Mock(status_code=401, json=lambda: {"message": "API key is invalid"}, text="")):
+            self.assertIn("rejected the API key", self.backend.request_password_reset("student@apex.edu")["delivery"]["error"])
+
+    def test_emailjs_errors_are_translated_and_payload_is_complete(self):
+        self.backend.save_gateway_config("emailjs", "service_x", "template_y", "pub_z")
+        cases = [
+            (403, "API calls are disabled for non-browser applications", "non-browser applications"),
+            (422, "The recipients address is empty", "{{to_email}}"),
+            (400, "The Public Key is invalid", "Public Key"),
+            (400, "Service ID not found", "Service ID or Template ID"),
+            (412, "Gmail_API: Invalid grant", "Reconnect"),
+        ]
+        for status, body, expected in cases:
+            with mock.patch.object(ab.requests, "post", return_value=mock.Mock(status_code=status, json=mock.Mock(side_effect=ValueError), text=body)):
+                error = self.backend.request_password_reset("student@apex.edu")["delivery"]["error"]
+            self.assertIn(expected, error, f"{status} {body}")
+        with mock.patch.object(ab.requests, "post", return_value=mock.Mock(status_code=200)) as post:
+            res = self.backend.request_password_reset("student@apex.edu")
+        self.assertTrue(res["delivery"]["external_sent"])
+        sent = post.call_args.kwargs["json"]
+        self.assertEqual((sent["service_id"], sent["template_id"], sent["user_id"]), ("service_x", "template_y", "pub_z"))
+        params = sent["template_params"]
+        for alias in ("to_email", "email", "to", "user_email", "recipient"):
+            self.assertEqual(params[alias], "student@apex.edu")
+        code = params["verification_code"]
+        self.assertRegex(code, r"^[0-9]{6}$")
+        self.assertEqual((params["code"], params["passcode"], params["otp"]), (code, code, code))
+        self.assertIn(code, params["message"])
+
+    def test_security_mode_follows_the_port_when_unset(self):
+        base = dict(smtp_host="smtp.example.com", smtp_user="u@example.com", smtp_password="p", smtp_from="u@example.com")
+        self.backend.save_gateway_config("smtp", smtp_port="465", **base)
+        with mock.patch.object(ab.smtplib, "SMTP_SSL") as ssl_client, mock.patch.object(ab.smtplib, "SMTP") as plain_client:
+            res = self.backend.request_password_reset("student@apex.edu")
+        self.assertTrue(res["delivery"]["external_sent"], res)
+        ssl_client.assert_called_once()
+        plain_client.assert_not_called()
+        self.backend.save_gateway_config("smtp", smtp_port="587", **base)
+        with mock.patch.object(ab.smtplib, "SMTP") as plain_client:
+            res = self.backend.request_password_reset("student@apex.edu")
+        self.assertTrue(res["delivery"]["external_sent"], res)
+        client = plain_client.return_value
+        client.starttls.assert_called_once()
+        client.login.assert_called_once_with("u@example.com", "p")
+        client.send_message.assert_called_once()
+
+    def test_gateway_settings_round_trip_and_validation(self):
+        self.backend.save_gateway_config("smtp", smtp_host=" smtp.gmail.com ", smtp_port=587, smtp_user="me@gmail.com", smtp_password="app pass", smtp_from="Me <me@gmail.com>", smtp_security="bogus")
+        cfg = self.backend.get_gateway_config()
+        self.assertEqual((cfg["smtp_host"], cfg["smtp_port"], cfg["smtp_password"], cfg["smtp_security"]), ("smtp.gmail.com", "587", "app pass", ""))
+        self.assertEqual(self.backend._missing_fields(cfg), [])
+        self.assertTrue(self.backend.gateway_is_live())
+        with self.assertRaises(ValueError):
+            self.backend.save_gateway_config("sendgrid")
+
+    def test_old_gateway_table_gets_smtp_columns(self):
+        legacy = os.path.join(self._tmp.name, "legacy_gateway.db")
+        raw = sqlite3.connect(legacy)
+        raw.executescript(
+            """
+            CREATE TABLE gateway_config (id INTEGER PRIMARY KEY CHECK (id = 1), provider TEXT NOT NULL DEFAULT 'managed',
+                emailjs_service_id TEXT DEFAULT '', emailjs_template_id TEXT DEFAULT '', emailjs_public_key TEXT DEFAULT '',
+                resend_api_key TEXT DEFAULT '', resend_from_email TEXT DEFAULT '');
+            INSERT INTO gateway_config (id, provider, resend_api_key) VALUES (1, 'resend', 're_old');
+            """
+        )
+        raw.commit()
+        raw.close()
+        cfg = ab.GradeAppBackend(legacy).get_gateway_config()
+        self.assertEqual((cfg["provider"], cfg["resend_api_key"], cfg["smtp_host"]), ("resend", "re_old", ""))
 
 
 class TestTenantIsolation(BackendTestCase):

@@ -90,14 +90,20 @@ To ensure academic certificates cannot be easily forged, this project generates 
 
 ---
 
-## 6. Official Third-Party Email Dispatch & Live Delivery Gateways
+## 6. Sending Verification Codes by Email (and being honest about it)
 
-In real-world applications, password reset verification codes are dispatched over an official third-party email provider:
+A browser app has no mail server of its own, so a verification code can only reach a real inbox through a provider.
 
-### Supported Gateways (`js/emailService.js`):
-1. **EmailJS REST API:** Client-side HTTP POST to `https://api.emailjs.com/api/v1.0/email/send` using service, template, and public API keys without external SDK overhead.
-2. **Resend API:** Direct bearer token dispatch to `https://api.resend.com/emails`.
-3. **Managed Academic Gateway:** Built-in zero-config delivery gateway that tracks delivery history and displays an in-app **Live Delivery Center / Inbox Viewer** modal with real-time OTP autofill and security inspections.
+### Web app (`js/emailService.js`)
+1. **EmailJS REST API:** a client-side `POST` to `https://api.emailjs.com/api/v1.0/email/send` with a service ID, template ID and public key. It is the one provider browsers may call directly (it sends CORS headers).
+2. **Demo mode:** no provider configured. **No email is sent**; the code is shown on screen and logged in the in-app *Delivery Center*.
+
+Resend, SendGrid and similar APIs do **not** send CORS headers, so a web page can never call them. They need a server, which is why the Streamlit edition supports them.
+
+Every send returns an honest result (`mode: 'live' | 'demo' | 'failed'`, plus the provider's reason when it failed) and the UI shows exactly that. A code that really went out by email is hidden from the screen and not stored in the browser.
+
+### Streamlit edition (`app_backend.py`)
+**SMTP** (Gmail app password, Outlook, any mail server), **Resend** (needs a verified domain to reach other people) and **EmailJS** (non-browser API access must be enabled). Credentials come from Streamlit secrets or environment variables; the admin page has a *Send test email* button that shows the provider's real response.
 
 ---
 

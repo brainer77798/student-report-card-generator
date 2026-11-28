@@ -291,16 +291,19 @@ def auth_forgot() -> None:
 
 
 def delivery_notice() -> None:
+    """Says exactly what happened to the code: e-mailed, failed (with the provider's reason) or demo mode."""
     result = st.session_state.get("last_delivery") or {}
     delivery = result.get("delivery") or {}
+    email = st.session_state["pending_email"]
     if delivery.get("external_sent"):
-        st.info(f"A 6-digit code was sent to {st.session_state['pending_email']} via {delivery.get('provider', 'your e-mail provider')}.")
-    elif ab.require_real_email():
-        st.warning(delivery.get("warning") or ab.EMAIL_NOT_CONFIGURED)
-    else:
-        st.info("A 6-digit code was generated. No e-mail provider is configured, so open the Delivery Center below to read it (demo mode).")
-        if delivery.get("warning"):
-            st.warning(delivery["warning"])
+        label = ab.PROVIDER_LABELS.get(delivery.get("provider"), "your e-mail provider")
+        st.success(f"✉️ A 6-digit code was emailed to {email} via {label}. Check your inbox and spam folder; it expires in {ab.OTP_TTL_MINUTES} minutes.")
+    elif delivery.get("error") or (ab.require_real_email() and delivery):
+        st.error(f"The code could NOT be emailed to {email}. {delivery.get('error') or ab.EMAIL_NOT_CONFIGURED}")
+        if not ab.require_real_email():
+            st.info("So you are not locked out, the code was placed in the demo Delivery Center below. Ask the site administrator to fix the e-mail settings.")
+    elif delivery:
+        st.info("Demo mode: this server has no e-mail provider configured, so NO email was sent. Your code is in the Delivery Center below.")
 
 
 def auth_verify() -> None:
@@ -365,7 +368,10 @@ def auth_screen() -> None:
         if ab.require_real_email():
             st.warning(f"{ab.EMAIL_NOT_CONFIGURED} Account creation and password reset are disabled until a provider is configured.")
         else:
-            st.info("Demo mode: no e-mail provider is configured, so verification and reset codes appear in an in-app Delivery Center.")
+            st.info(
+                "Demo mode: this server has no e-mail provider configured, so **no email is ever sent**; verification and reset codes appear in an in-app "
+                "Delivery Center instead. The server administrator can enable real e-mail (SMTP, Resend or EmailJS), see the README."
+            )
     step = st.session_state["auth_step"]
     if step == "verify":
         auth_verify()
@@ -894,20 +900,61 @@ def page_gateway() -> None:
     st.warning("This configuration is shared by every user of this deployment. Only accounts listed in APEX_SUPERADMINS can see this page.")
     backend = get_backend()
     cfg = backend.get_gateway_config()
-    providers = ["managed", "resend", "emailjs"]
-    provider = st.selectbox("Provider", providers, index=providers.index(cfg.get("provider", "managed")) if cfg.get("provider") in providers else 0, format_func={"managed": "Managed demo inbox (no real e-mail)", "resend": "Resend API", "emailjs": "EmailJS REST API"}.get)
-    st.caption("Leave a secret field blank to keep the value that is already saved.")
-    resend_key = st.text_input("Resend API key", type="password", placeholder="saved" if cfg.get("resend_api_key") else "re_...")
-    resend_from = st.text_input("Resend from address", cfg.get("resend_from_email", ""))
-    ejs_service = st.text_input("EmailJS service ID", cfg.get("emailjs_service_id", ""))
-    ejs_template = st.text_input("EmailJS template ID", cfg.get("emailjs_template_id", ""))
-    ejs_key = st.text_input("EmailJS public key", type="password", placeholder="saved" if cfg.get("emailjs_public_key") else "")
-    if st.button("Save gateway", type="primary"):
-        backend.save_gateway_config(provider, ejs_service, ejs_template, ejs_key or cfg.get("emailjs_public_key", ""), resend_key or cfg.get("resend_api_key", ""), resend_from)
-        flash("success", "Gateway saved.")
-        st.rerun()
-    st.markdown("Recommended for production: set `RESEND_API_KEY` / `RESEND_FROM_EMAIL` as Streamlit secrets instead of storing them in the database.")
+    if backend.gateway_is_live():
+        st.success(f"✅ Real e-mail is active via {ab.PROVIDER_LABELS[cfg['provider']]}.")
+    else:
+        st.info("Demo mode: nothing is e-mailed. Pick a provider, fill it in, save, then send a test email below.")
 
+    providers = ["managed", "smtp", "resend", "emailjs"]
+    names = {
+        "managed": "Demo mode (no email is sent; codes shown in the app)",
+        "smtp": "SMTP (Gmail, Outlook, Yahoo or any mail server)",
+        "resend": "Resend API (needs a verified domain to reach other people)",
+        "emailjs": "EmailJS (enable non-browser API access in its security settings)",
+    }
+    provider = st.selectbox("Provider", providers, index=providers.index(cfg.get("provider", "managed")) if cfg.get("provider") in providers else 0, format_func=names.get)
+    st.caption("Leave a secret field blank to keep the value already saved. Values supplied through Streamlit secrets / environment variables fill any empty field.")
+
+    smtp = dict(smtp_host=cfg.get("smtp_host", ""), smtp_port=cfg.get("smtp_port", ""), smtp_user=cfg.get("smtp_user", ""), smtp_password=cfg.get("smtp_password", ""), smtp_from=cfg.get("smtp_from", ""), smtp_security=cfg.get("smtp_security", "starttls"))
+    if provider == "smtp":
+        st.caption("Gmail: smtp.gmail.com · 587 · STARTTLS · use an **App Password** (turn on 2-Step Verification, then myaccount.google.com/apppasswords). Outlook / Office 365: smtp.office365.com · 587 · STARTTLS. Yahoo: smtp.mail.yahoo.com · 465 · SSL.")
+        c1, c2, c3 = st.columns([3, 1, 2])
+        smtp["smtp_host"] = c1.text_input("SMTP host", smtp["smtp_host"], placeholder="smtp.gmail.com")
+        smtp["smtp_port"] = c2.text_input("Port", smtp["smtp_port"], placeholder="587")
+        modes = ["starttls", "ssl", "none"]
+        smtp["smtp_security"] = c3.selectbox("Security", modes, index=modes.index(smtp["smtp_security"]) if smtp["smtp_security"] in modes else 0, format_func={"starttls": "STARTTLS (587)", "ssl": "SSL/TLS (465)", "none": "None (not recommended)"}.get)
+        smtp["smtp_user"] = st.text_input("Username (usually your full email address)", smtp["smtp_user"])
+        typed_password = st.text_input("Password / app password", type="password", placeholder="saved" if smtp["smtp_password"] else "")
+        smtp["smtp_password"] = typed_password or smtp["smtp_password"]
+        smtp["smtp_from"] = st.text_input("From address", smtp["smtp_from"], placeholder="Apex Academy <you@gmail.com>")
+
+    resend_key, resend_from = "", cfg.get("resend_from_email", "")
+    if provider == "resend":
+        resend_key = st.text_input("Resend API key", type="password", placeholder="saved" if cfg.get("resend_api_key") else "re_...") or cfg.get("resend_api_key", "")
+        resend_from = st.text_input("From address (must be on a domain you verified at resend.com/domains)", resend_from)
+        st.caption("With the default onboarding@resend.dev sender, Resend only delivers to the address of your own Resend account.")
+
+    ejs_service, ejs_template, ejs_key = cfg.get("emailjs_service_id", ""), cfg.get("emailjs_template_id", ""), cfg.get("emailjs_public_key", "")
+    if provider == "emailjs":
+        ejs_service = st.text_input("EmailJS service ID", ejs_service)
+        ejs_template = st.text_input("EmailJS template ID (its 'To Email' field must be {{to_email}})", ejs_template)
+        ejs_key = st.text_input("EmailJS public key", type="password", placeholder="saved" if ejs_key else "") or ejs_key
+
+    if st.button("Save gateway", type="primary"):
+        backend.save_gateway_config(provider, ejs_service, ejs_template, ejs_key, resend_key, resend_from or "Apex Academy <onboarding@resend.dev>", **smtp)
+        missing = backend._missing_fields(backend.get_gateway_config())
+        flash("success" if not missing or provider == "managed" else "warning", "Gateway saved." if not missing or provider == "managed" else f"Saved, but {ab.PROVIDER_LABELS.get(provider, provider)} still needs: {', '.join(missing)}.")
+        st.rerun()
+
+    st.divider()
+    st.subheader("Send a test email")
+    st.caption("Uses the saved settings. The result is the provider's real answer, not a guess.")
+    recipient = st.text_input("Send the test to", placeholder="you@example.com", key="gw_test_to")
+    if st.button("🧪 Send test email"):
+        with st.spinner("Contacting the mail provider..."):
+            result = backend.send_test_email(recipient)
+        (st.success if result["success"] else st.error)(result["message"])
+    st.markdown("Recommended for production: set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` (or `RESEND_API_KEY`, or the `EMAILJS_*` values) as Streamlit secrets instead of storing them in the database.")
 
 # =============================================================================
 # App shell

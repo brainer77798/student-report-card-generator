@@ -25,11 +25,15 @@ import math
 import os
 import re
 import secrets
+import smtplib
+import socket
 import sqlite3
+import ssl
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
+from email.message import EmailMessage
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import requests
@@ -736,6 +740,9 @@ def require_real_email() -> bool:
 
 
 EMAIL_NOT_CONFIGURED = "Email delivery is not configured on this server, so verification codes cannot be sent."
+EXTERNAL_PROVIDERS = ("smtp", "resend", "emailjs")
+PROVIDER_LABELS = {"smtp": "SMTP", "resend": "Resend", "emailjs": "EmailJS"}
+SMTP_TIMEOUT_SECONDS = 15
 
 
 def hash_password(password: str, salt: str) -> str:
@@ -770,7 +777,12 @@ def build_reset_email_html(recipient_name: str, verification_code: str, purpose:
     """Renders responsive transactional HTML email template containing 6-digit OTP."""
     safe_name = html.escape(recipient_name or "Scholar")
     safe_code = html.escape(verification_code)
-    action_title = "Password Reset Verification" if purpose == "reset" else "Account Email Verification"
+    action_title = {"reset": "Password Reset Verification", "test": "Email Delivery Test"}.get(purpose, "Account Email Verification")
+    lead = (
+        "This is a test message from the Apex Grade Studio e-mail settings. If you can read it, e-mail delivery works and no action is needed."
+        if purpose == "test"
+        else f"Use the official 6-digit verification code below to complete your {action_title.lower()}. This code expires in <strong>{expiry_minutes} minutes</strong>."
+    )
     return f"""
     <div style="font-family: Inter, Arial, sans-serif; max-width: 560px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; background: #ffffff;">
       <div style="background: linear-gradient(135deg, #4f46e5, #6366f1); color: #ffffff; padding: 24px; text-align: center;">
@@ -781,7 +793,7 @@ def build_reset_email_html(recipient_name: str, verification_code: str, purpose:
       <div style="padding: 28px 24px; color: #1e293b;">
         <p style="margin-top: 0;">Hello <strong>{safe_name}</strong>,</p>
         <p style="font-size: 14px; line-height: 1.6;">
-          Use the official 6-digit verification code below to complete your {action_title.lower()}. This code expires in <strong>{expiry_minutes} minutes</strong>.
+          {lead}
         </p>
         <div style="margin: 24px 0; text-align: center; background: #f8fafc; border: 2px dashed #6366f1; border-radius: 10px; padding: 18px;">
           <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #64748b; margin-bottom: 6px;">Security Token</div>
@@ -881,7 +893,13 @@ class GradeAppBackend:
                     emailjs_template_id TEXT DEFAULT '',
                     emailjs_public_key TEXT DEFAULT '',
                     resend_api_key TEXT DEFAULT '',
-                    resend_from_email TEXT DEFAULT 'Apex Academy <onboarding@resend.dev>'
+                    resend_from_email TEXT DEFAULT 'Apex Academy <onboarding@resend.dev>',
+                    smtp_host TEXT DEFAULT '',
+                    smtp_port TEXT DEFAULT '',
+                    smtp_user TEXT DEFAULT '',
+                    smtp_password TEXT DEFAULT '',
+                    smtp_from TEXT DEFAULT '',
+                    smtp_security TEXT DEFAULT ''
                 );
                 """
             )
@@ -895,6 +913,14 @@ class GradeAppBackend:
             "users": [("failed_attempts", "INTEGER NOT NULL DEFAULT 0"), ("locked_until", "TEXT")],
             "otps": [("attempts", "INTEGER NOT NULL DEFAULT 0")],
             "sent_emails": [("external", "INTEGER NOT NULL DEFAULT 0")],
+            "gateway_config": [
+                ("smtp_host", "TEXT DEFAULT ''"),
+                ("smtp_port", "TEXT DEFAULT ''"),
+                ("smtp_user", "TEXT DEFAULT ''"),
+                ("smtp_password", "TEXT DEFAULT ''"),
+                ("smtp_from", "TEXT DEFAULT ''"),
+                ("smtp_security", "TEXT DEFAULT ''"),
+            ],
         }
         for table, columns in wanted.items():
             existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
@@ -1008,25 +1034,53 @@ class GradeAppBackend:
     # Gateway Config & Official Third-Party Email Dispatch
     # -------------------------------------------------------------------------
 
+    @staticmethod
+    def _setting(name: str) -> str:
+        """Environment first, then Streamlit secrets (Streamlit also exports root-level secrets as env vars)."""
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+        try:
+            import streamlit as st
+
+            return str(st.secrets.get(name, "") or "").strip()
+        except Exception:
+            return ""
+
     def get_gateway_config(self) -> Dict[str, str]:
+        """Database settings, with empty fields filled from secrets / environment variables.
+
+        If nothing was chosen in the database and secrets define a provider, that provider is used
+        (priority: SMTP, Resend, EmailJS).
+        """
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM gateway_config WHERE id = 1").fetchone()
             cfg = dict(row) if row else {"provider": "managed"}
-        # Overlay Streamlit secrets if deployed on Streamlit Cloud and fields are empty
-        try:
-            import streamlit as st
-            if "RESEND_API_KEY" in st.secrets and not cfg.get("resend_api_key"):
-                cfg["resend_api_key"] = str(st.secrets["RESEND_API_KEY"])
-                if cfg.get("provider", "managed") == "managed":
-                    cfg["provider"] = "resend"
-            if "RESEND_FROM_EMAIL" in st.secrets:
-                cfg["resend_from_email"] = str(st.secrets["RESEND_FROM_EMAIL"])
-            if "EMAILJS_SERVICE_ID" in st.secrets and not cfg.get("emailjs_service_id"):
-                cfg["emailjs_service_id"] = str(st.secrets["EMAILJS_SERVICE_ID"])
-                cfg["emailjs_template_id"] = str(st.secrets.get("EMAILJS_TEMPLATE_ID", ""))
-                cfg["emailjs_public_key"] = str(st.secrets.get("EMAILJS_PUBLIC_KEY", ""))
-        except Exception:
-            pass
+        fill = {
+            "smtp_host": "SMTP_HOST",
+            "smtp_port": "SMTP_PORT",
+            "smtp_user": "SMTP_USER",
+            "smtp_password": "SMTP_PASSWORD",
+            "smtp_from": "SMTP_FROM",
+            "smtp_security": "SMTP_SECURITY",
+            "resend_api_key": "RESEND_API_KEY",
+            "emailjs_service_id": "EMAILJS_SERVICE_ID",
+            "emailjs_template_id": "EMAILJS_TEMPLATE_ID",
+            "emailjs_public_key": "EMAILJS_PUBLIC_KEY",
+        }
+        for key, secret_name in fill.items():
+            if not (cfg.get(key) or "").strip():
+                value = self._setting(secret_name)
+                if value:
+                    cfg[key] = value
+        from_override = self._setting("RESEND_FROM_EMAIL")
+        if from_override:
+            cfg["resend_from_email"] = from_override
+        if cfg.get("provider", "managed") == "managed":
+            for candidate in EXTERNAL_PROVIDERS:
+                if not self._missing_fields({**cfg, "provider": candidate}):
+                    cfg["provider"] = candidate
+                    break
         return cfg
 
     def save_gateway_config(
@@ -1037,70 +1091,225 @@ class GradeAppBackend:
         emailjs_public_key: str = "",
         resend_api_key: str = "",
         resend_from_email: str = "Apex Academy <onboarding@resend.dev>",
+        *,
+        smtp_host: str = "",
+        smtp_port: str = "",
+        smtp_user: str = "",
+        smtp_password: str = "",
+        smtp_from: str = "",
+        smtp_security: str = "",
     ) -> None:
+        if provider not in ("managed", *EXTERNAL_PROVIDERS):
+            raise ValueError(f"Unknown e-mail provider '{provider}'.")
         with self._connect() as conn:
             conn.execute(
                 """
                 UPDATE gateway_config
                 SET provider = ?, emailjs_service_id = ?, emailjs_template_id = ?, emailjs_public_key = ?,
-                    resend_api_key = ?, resend_from_email = ?
+                    resend_api_key = ?, resend_from_email = ?,
+                    smtp_host = ?, smtp_port = ?, smtp_user = ?, smtp_password = ?, smtp_from = ?, smtp_security = ?
                 WHERE id = 1
                 """,
-                (provider, emailjs_service_id.strip(), emailjs_template_id.strip(), emailjs_public_key.strip(), resend_api_key.strip(), resend_from_email.strip() or "Apex Academy <onboarding@resend.dev>"),
+                (
+                    provider,
+                    emailjs_service_id.strip(),
+                    emailjs_template_id.strip(),
+                    emailjs_public_key.strip(),
+                    resend_api_key.strip(),
+                    resend_from_email.strip() or "Apex Academy <onboarding@resend.dev>",
+                    smtp_host.strip(),
+                    str(smtp_port).strip(),
+                    smtp_user.strip(),
+                    smtp_password,
+                    smtp_from.strip(),
+                    smtp_security if smtp_security in ("starttls", "ssl", "none") else "",  # "" = pick from the port
+                ),
             )
 
-    def send_verification_email(self, recipient_email: str, recipient_name: str, code: str, purpose: str = "reset") -> Dict[str, Any]:
-        """Dispatches an OTP via the configured provider (Resend / EmailJS) or the in-app Managed Gateway.
+    @staticmethod
+    def _missing_fields(cfg: Dict[str, str]) -> List[str]:
+        """Human-readable names of the settings the selected provider still needs ([] = ready)."""
+        provider = cfg.get("provider", "managed")
+        if provider == "smtp":
+            missing = [] if (cfg.get("smtp_host") or "").strip() else ["SMTP host"]
+            if not ((cfg.get("smtp_from") or "").strip() or (cfg.get("smtp_user") or "").strip()):
+                missing.append("From address (or SMTP user)")
+            if (cfg.get("smtp_user") or "").strip() and not cfg.get("smtp_password"):
+                missing.append("SMTP password")
+            return missing
+        if provider == "resend":
+            return [] if (cfg.get("resend_api_key") or "").strip() else ["Resend API key"]
+        if provider == "emailjs":
+            names = (("emailjs_service_id", "EmailJS service ID"), ("emailjs_template_id", "EmailJS template ID"), ("emailjs_public_key", "EmailJS public key"))
+            return [label for key, label in names if not (cfg.get(key) or "").strip()]
+        return ["an e-mail provider"]
 
-        Codes sent through a real provider are NOT retained in the database; only Managed Gateway
-        messages (the demo inbox) keep their code so the in-app Delivery Center can show it.
+    # ---- provider transports: each returns None on success, or a human-readable reason it failed ----
+
+    @staticmethod
+    def _send_smtp(cfg: Dict[str, str], to_email: str, subject: str, html_body: str, text_body: str) -> Optional[str]:
+        host = cfg["smtp_host"].strip()
+        user = (cfg.get("smtp_user") or "").strip()
+        security = (cfg.get("smtp_security") or "").strip().lower()
+        try:
+            port = int(str(cfg.get("smtp_port") or "").strip() or 0)
+        except ValueError:
+            return f"SMTP port '{cfg.get('smtp_port')}' is not a number (use 587 for STARTTLS or 465 for SSL)."
+        if security not in ("starttls", "ssl", "none"):
+            security = "ssl" if port == 465 else "starttls"
+        port = port or (465 if security == "ssl" else 587)
+
+        message = EmailMessage()
+        message["Subject"] = subject
+        message["From"] = (cfg.get("smtp_from") or "").strip() or user
+        message["To"] = to_email
+        message.set_content(text_body)
+        message.add_alternative(html_body, subtype="html")
+
+        try:
+            context = ssl.create_default_context()
+            client = smtplib.SMTP_SSL(host, port, timeout=SMTP_TIMEOUT_SECONDS, context=context) if security == "ssl" else smtplib.SMTP(host, port, timeout=SMTP_TIMEOUT_SECONDS)
+            with client:
+                client.ehlo()
+                if security == "starttls":
+                    client.starttls(context=context)
+                    client.ehlo()
+                if user:
+                    client.login(user, cfg.get("smtp_password") or "")
+                client.send_message(message)
+        except smtplib.SMTPAuthenticationError as exc:
+            hint = ""
+            if "gmail" in host.lower() or "google" in host.lower() or "5.7.8" in str(exc) or "application-specific" in str(exc).lower():
+                hint = " Gmail does not accept your normal password here: turn on 2-Step Verification, create an App Password at https://myaccount.google.com/apppasswords and use that 16-character password."
+            return f"The mail server rejected the login for '{user}' ({exc.smtp_code}).{hint}"
+        except smtplib.SMTPRecipientsRefused:
+            return f"The mail server refused the recipient address {to_email}."
+        except smtplib.SMTPSenderRefused as exc:
+            return f"The mail server refused the From address '{message['From']}' ({exc.smtp_code}). It usually must be the account you log in with or a verified sender."
+        except smtplib.SMTPNotSupportedError:
+            return f"{host}:{port} does not support the selected security mode ('{security}'). Try 587 with STARTTLS or 465 with SSL."
+        except smtplib.SMTPException as exc:
+            return f"SMTP error: {exc}"
+        except ssl.SSLError as exc:
+            return f"TLS/SSL error talking to {host}:{port} ({exc.__class__.__name__}). Check the security mode matches the port (587 = STARTTLS, 465 = SSL)."
+        except (socket.timeout, TimeoutError):
+            return f"Timed out connecting to {host}:{port}. Check the host/port and that your network allows outgoing SMTP."
+        except socket.gaierror:
+            return f"Could not find the mail server '{host}'. Check the host name."
+        except OSError as exc:
+            return f"Could not connect to {host}:{port} ({exc.__class__.__name__}: {exc})."
+        return None
+
+    @staticmethod
+    def _http_error_text(resp: Any) -> str:
+        try:
+            data = resp.json()
+            detail = data.get("message") or data.get("error") or ""
+        except Exception:
+            detail = ""
+        if not detail:
+            detail = str(getattr(resp, "text", "") or "")
+        return str(detail).strip()[:400]
+
+    def _send_resend(self, cfg: Dict[str, str], to_email: str, subject: str, html_body: str) -> Optional[str]:
+        try:
+            resp = requests.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {cfg['resend_api_key']}", "Content-Type": "application/json"},
+                json={"from": cfg.get("resend_from_email") or "onboarding@resend.dev", "to": [to_email], "subject": subject, "html": html_body},
+                timeout=10,
+            )
+        except requests.RequestException as exc:
+            return f"Could not reach Resend ({exc.__class__.__name__})."
+        if 200 <= resp.status_code < 300:
+            return None
+        detail = self._http_error_text(resp)
+        lower = detail.lower()
+        if resp.status_code in (401, 403) and ("domain" in lower or "testing emails" in lower or "own email" in lower):
+            return (
+                f"Resend refused: {detail} Until you verify a domain you own at resend.com/domains and send from an address on it, "
+                "Resend only delivers to your own Resend account address. Use SMTP (e.g. a Gmail app password) for a personal project."
+            )
+        if resp.status_code in (400, 401, 403) and ("api key" in lower or "unauthorized" in lower or resp.status_code == 401):
+            return f"Resend rejected the API key ({resp.status_code}). Create a new key at resend.com/api-keys."
+        return f"Resend error {resp.status_code}: {detail}" if detail else f"Resend error {resp.status_code}."
+
+    def _send_emailjs(self, cfg: Dict[str, str], to_email: str, to_name: str, code: str, subject: str, html_body: str, text_body: str) -> Optional[str]:
+        params = {
+            "to_email": to_email, "email": to_email, "to": to_email, "user_email": to_email, "recipient": to_email,
+            "to_name": to_name, "name": to_name, "user_name": to_name,
+            "verification_code": code, "code": code, "passcode": code, "otp": code,
+            "expiry_minutes": OTP_TTL_MINUTES, "time": f"{OTP_TTL_MINUTES} minutes",
+            "subject": subject, "message": text_body, "html": html_body, "app_name": "Apex Grade Studio",
+        }
+        try:
+            resp = requests.post(
+                "https://api.emailjs.com/api/v1.0/email/send",
+                json={"service_id": cfg["emailjs_service_id"], "template_id": cfg["emailjs_template_id"], "user_id": cfg["emailjs_public_key"], "template_params": params},
+                timeout=10,
+            )
+        except requests.RequestException as exc:
+            return f"Could not reach EmailJS ({exc.__class__.__name__})."
+        if 200 <= resp.status_code < 300:
+            return None
+        detail = self._http_error_text(resp)
+        lower = detail.lower()
+        if "non-browser" in lower:
+            return "EmailJS blocks server-side calls by default. In EmailJS > Account > Security enable 'Allow EmailJS API for non-browser applications'."
+        if "recipient" in lower and "empty" in lower:
+            return "The EmailJS template has no recipient. Set the template's 'To Email' field to {{to_email}}."
+        if resp.status_code == 400 and "public key" in lower:
+            return "EmailJS rejected the Public Key. Copy it again from EmailJS > Account > General."
+        if resp.status_code == 400:
+            return f"EmailJS could not find that Service ID or Template ID ({detail})." if detail else "EmailJS could not find that Service ID or Template ID."
+        if resp.status_code == 412 or "gmail_api" in lower or "invalid grant" in lower:
+            return "EmailJS cannot use the connected email account (its login expired). Reconnect it in EmailJS > Email Services."
+        return f"EmailJS error {resp.status_code}: {detail}" if detail else f"EmailJS error {resp.status_code}."
+
+    def _dispatch_external(self, cfg: Dict[str, str], to_email: str, to_name: str, code: str, subject: str, html_body: str, text_body: str) -> Optional[str]:
+        """Sends through the selected real provider. None = accepted by the provider, otherwise the reason it failed."""
+        provider = cfg.get("provider")
+        missing = self._missing_fields(cfg)
+        if missing:
+            return f"{PROVIDER_LABELS.get(provider, provider)} is selected but still needs: {', '.join(missing)}."
+        if provider == "smtp":
+            return self._send_smtp(cfg, to_email, subject, html_body, text_body)
+        if provider == "resend":
+            return self._send_resend(cfg, to_email, subject, html_body)
+        if provider == "emailjs":
+            return self._send_emailjs(cfg, to_email, to_name, code, subject, html_body, text_body)
+        return "No e-mail provider is selected."
+
+    def send_verification_email(self, recipient_email: str, recipient_name: str, code: str, purpose: str = "reset") -> Dict[str, Any]:
+        """Sends an OTP through the configured provider (SMTP / Resend / EmailJS) or, in demo mode, the in-app inbox.
+
+        The result says honestly what happened: external_sent is True only when a real provider accepted the
+        message; otherwise `error` / `warning` explain why and the code goes to the demo inbox instead
+        (unless APEX_REQUIRE_REAL_EMAIL is set). Codes sent through a real provider are NOT retained.
         """
         cfg = self.get_gateway_config()
         provider = cfg.get("provider", "managed")
         subject = f"{'Password Reset' if purpose == 'reset' else 'Account Verification'} Code: {code} | Apex Academic Portal"
         html_body = build_reset_email_html(recipient_name, code, purpose)
+        text_body = (
+            f"Your Apex Academic Portal {'password reset' if purpose == 'reset' else 'verification'} code is {code}. "
+            f"It expires in {OTP_TTL_MINUTES} minutes. If you did not request it, you can ignore this message."
+        )
         delivery_status = "Delivered (Managed Gateway)"
         external_sent = False
         warning = None
+        error = None
 
-        if provider == "resend" and cfg.get("resend_api_key"):
-            try:
-                resp = requests.post(
-                    "https://api.resend.com/emails",
-                    headers={"Authorization": f"Bearer {cfg['resend_api_key']}", "Content-Type": "application/json"},
-                    json={"from": cfg.get("resend_from_email") or "onboarding@resend.dev", "to": [recipient_email], "subject": subject, "html": html_body},
-                    timeout=8,
-                )
-                if 200 <= resp.status_code < 300:
-                    delivery_status = "Delivered via Resend API"
-                    external_sent = True
-                else:
-                    warning = f"Resend returned HTTP {resp.status_code}; fallback logged in Managed Inbox."
-                    delivery_status = "Delivered (Fallback Inbox)"
-            except Exception as exc:
-                warning = f"Resend request error ({exc.__class__.__name__}); fallback logged in Managed Inbox."
-                delivery_status = "Delivered (Fallback Inbox)"
-
-        elif provider == "emailjs" and cfg.get("emailjs_service_id") and cfg.get("emailjs_template_id") and cfg.get("emailjs_public_key"):
-            try:
-                resp = requests.post(
-                    "https://api.emailjs.com/api/v1.0/email/send",
-                    json={
-                        "service_id": cfg["emailjs_service_id"],
-                        "template_id": cfg["emailjs_template_id"],
-                        "user_id": cfg["emailjs_public_key"],
-                        "template_params": {"to_email": recipient_email, "to_name": recipient_name, "verification_code": code, "subject": subject},
-                    },
-                    timeout=8,
-                )
-                if 200 <= resp.status_code < 300:
-                    delivery_status = "Delivered via EmailJS API"
-                    external_sent = True
-                else:
-                    warning = f"EmailJS returned HTTP {resp.status_code}; fallback logged in Managed Inbox."
-                    delivery_status = "Delivered (Fallback Inbox)"
-            except Exception as exc:
-                warning = f"EmailJS request error ({exc.__class__.__name__}); fallback logged in Managed Inbox."
+        if provider in EXTERNAL_PROVIDERS:
+            error = self._dispatch_external(cfg, recipient_email, recipient_name, code, subject, html_body, text_body)
+            label = PROVIDER_LABELS[provider]
+            if error is None:
+                external_sent = True
+                delivery_status = f"Delivered via {label}"
+            else:
+                warning = f"{label} could not send the email: {error}"
+                if not require_real_email():
+                    warning += " Fallback logged in the demo inbox."
                 delivery_status = "Delivered (Fallback Inbox)"
 
         if require_real_email() and not external_sent:
@@ -1117,16 +1326,38 @@ class GradeAppBackend:
                 "INSERT INTO sent_emails (id, recipient_email, subject, verification_code, provider, status, html_body, external, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (msg_id, recipient_email.lower(), stored_subject, stored_code, provider, delivery_status, stored_body, 0 if retain else 1, now),
             )
-        return {"success": True, "message_id": msg_id, "provider": provider, "status": delivery_status, "external_sent": external_sent, "warning": warning}
+        return {
+            "success": True,
+            "message_id": msg_id,
+            "provider": provider,
+            "status": delivery_status,
+            "external_sent": external_sent,
+            "warning": warning,
+            "error": error,
+        }
+
+    def send_test_email(self, to_email: str) -> Dict[str, Any]:
+        """Sends a harmless test message through the real provider so an admin can confirm delivery works."""
+        norm = (to_email or "").strip().lower()
+        if len(norm) > 254 or not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", norm):
+            return {"success": False, "message": "Enter a valid recipient address."}
+        cfg = self.get_gateway_config()
+        provider = cfg.get("provider", "managed")
+        if provider not in EXTERNAL_PROVIDERS:
+            return {"success": False, "message": "No real e-mail provider is selected (demo mode never sends e-mail). Choose SMTP, Resend or EmailJS and save first."}
+        label = PROVIDER_LABELS[provider]
+        subject = "Apex Grade Studio: e-mail delivery test"
+        html_body = build_reset_email_html("Administrator", "TEST", "test")
+        text_body = "This is a test message from Apex Grade Studio. If you can read it, e-mail delivery works."
+        error = self._dispatch_external(cfg, norm, "Administrator", "TEST", subject, html_body, text_body)
+        if error:
+            return {"success": False, "provider": provider, "message": f"{label} failed: {error}"}
+        return {"success": True, "provider": provider, "message": f"{label} accepted the message for {norm}. Check that inbox (and the spam folder)."}
 
     def gateway_is_live(self) -> bool:
         """True when a real provider (Resend / EmailJS) is fully configured."""
         cfg = self.get_gateway_config()
-        if cfg.get("provider") == "resend":
-            return bool(cfg.get("resend_api_key"))
-        if cfg.get("provider") == "emailjs":
-            return bool(cfg.get("emailjs_service_id") and cfg.get("emailjs_template_id") and cfg.get("emailjs_public_key"))
-        return False
+        return cfg.get("provider") in EXTERNAL_PROVIDERS and not self._missing_fields(cfg)
 
     def _email_blocked(self) -> Optional[Dict[str, Any]]:
         if require_real_email() and not self.gateway_is_live():
