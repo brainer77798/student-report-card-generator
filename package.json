@@ -6,8 +6,11 @@
   "scripts": {
     "start": "python -m http.server 3000",
     "test:js": "node test_grade_calculator.js",
-    "test:py": "python test_grade_generator.py",
+    "test:py": "python -m unittest test_grade_generator",
     "test": "npm run test:js && npm run test:py",
+    "test:app": "python -m unittest test_app_backend test_streamlit_app",
+    "test:all": "npm test && npm run test:app",
+    "streamlit": "streamlit run streamlit_app.py",
     "cli": "python grade_generator.py",
     "cli:demo": "python grade_generator.py --demo"
   },

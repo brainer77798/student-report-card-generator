@@ -1,0 +1,356 @@
+"""
+Headless UI tests for streamlit_app.py using Streamlit's AppTest harness.
+
+These drive the real script (no mocks of the UI): demo logins for every role, every page each role may
+open, role gating, sign-up + e-mail verification in demo mode, the "Convert to Study Action Task"
+button, and the APEX_REQUIRE_REAL_EMAIL / APEX_SUPERADMINS switches.
+Skipped automatically when streamlit is not installed (the web app and CLI need no Python packages).
+"""
+
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+try:
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+except ImportError:  # pragma: no cover
+    AppTest = None
+
+try:
+    import app_backend as ab
+except ImportError as exc:  # pragma: no cover
+    raise unittest.SkipTest(f"app_backend needs the packages in requirements.txt ({exc})")
+
+APP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "streamlit_app.py")
+STUDIO, GRADEBOOK, CARD, TASKS, SETTINGS, GATEWAY = (
+    "📝 Student Studio",
+    "🏫 Class Gradebook",
+    "📜 Report Card",
+    "✅ Study Tasks",
+    "⚙️ Institution Settings",
+    "📬 Email Gateway",
+)
+
+
+def find_button(at, label):
+    for button in at.button:
+        if button.label == label:
+            return button
+    raise AssertionError(f"button {label!r} not found; have {[b.label for b in at.button]}")
+
+
+@unittest.skipIf(AppTest is None, "streamlit is not installed")
+class UiTestCase(unittest.TestCase):
+    ENV = {}
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        env = {"APEX_DB_PATH": os.path.join(self._tmp.name, "ui.db"), "APEX_REQUIRE_REAL_EMAIL": "", "APEX_SUPERADMINS": "", "APEX_DISABLE_DEMO_ACCOUNTS": ""}
+        env.update(self.ENV)
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        st.cache_resource.clear()
+        self.addCleanup(st.cache_resource.clear)
+        self.addCleanup(self._tmp.cleanup)
+
+    def new_app(self):
+        at = AppTest.from_file(APP, default_timeout=60)
+        at.run()
+        self.assertFalse(at.exception, [e.value for e in at.exception])
+        return at
+
+    def login(self, email):
+        at = self.new_app()
+        at.button(key=f"demo_{email}").click().run()
+        self.assertFalse(at.exception, [e.value for e in at.exception])
+        self.assertEqual(at.session_state["user"]["email"], email)
+        return at
+
+    def goto(self, at, page):
+        at.sidebar.radio(key="nav").set_value(page).run()
+        self.assertFalse(at.exception, [e.value for e in at.exception])
+        return at
+
+    def nav_options(self, at):
+        return list(at.sidebar.radio(key="nav").options)
+
+
+class TestAuthScreens(UiTestCase):
+    def test_signed_out_screen(self):
+        at = self.new_app()
+        self.assertEqual(at.title[0].value, "🎓 Apex Grade Studio")
+        self.assertEqual([t.label for t in at.tabs], ["Sign In", "Create Account", "Forgot Password"])
+        self.assertTrue(any("Demo mode" in i.value for i in at.info))
+
+    def test_wrong_password_shows_error_and_stays_signed_out(self):
+        at = self.new_app()
+        at.text_input[0].input("teacher@apex.edu")
+        at.text_input[1].input("not-the-password")
+        find_button(at, "Sign In").click().run()
+        self.assertFalse(at.exception)
+        self.assertIsNone(at.session_state["user"])
+        self.assertTrue(any("Invalid password" in e.value for e in at.error))
+
+    def test_demo_buttons_hidden_when_demo_accounts_disabled(self):
+        with mock.patch.dict(os.environ, {"APEX_DISABLE_DEMO_ACCOUNTS": "1"}):
+            st.cache_resource.clear()
+            at = self.new_app()
+        self.assertEqual([b for b in at.button if b.key and b.key.startswith("demo_")], [])
+
+    def test_sign_up_verify_sign_in_in_demo_mode(self):
+        at = self.new_app()
+        at.text_input(key="su_name").input("Dana Teacher")
+        at.text_input(key="su_email").input("dana@school.edu")
+        at.selectbox(key="su_role").set_value("faculty")
+        at.text_input(key="su_pw").input("StrongPass123!")
+        at.button(key="su_submit").click().run()
+        self.assertFalse(at.exception, [e.value for e in at.exception])
+        self.assertEqual(at.session_state["auth_step"], "verify")
+        self.assertEqual(at.session_state["pending_email"], "dana@school.edu")
+
+        code = ab.GradeAppBackend().get_sent_emails("dana@school.edu")[0]["verification_code"]
+        at.text_input[0].input(code)
+        find_button(at, "Verify").click().run()
+        self.assertFalse(at.exception, [e.value for e in at.exception])
+        self.assertEqual(at.session_state["auth_step"], "main")
+
+        at.text_input[0].input("dana@school.edu")
+        at.text_input[1].input("StrongPass123!")
+        find_button(at, "Sign In").click().run()
+        self.assertFalse(at.exception, [e.value for e in at.exception])
+        self.assertEqual(at.session_state["user"]["name"], "Dana Teacher")
+        self.assertEqual(at.session_state["user"]["role"], "faculty")
+
+    def test_forgot_password_flow(self):
+        at = self.new_app()
+        # the only text input inside the "Forgot Password" form is the last one on the page
+        at.text_input[-1].input("student@apex.edu")
+        find_button(at, "Send reset code").click().run()
+        self.assertEqual(at.session_state["auth_step"], "reset")
+        code = ab.GradeAppBackend().get_sent_emails("student@apex.edu")[0]["verification_code"]
+        at.text_input(key="rs_code").input(code)
+        at.text_input(key="rs_pw").input("BrandNewPass456!")
+        at.text_input(key="rs_pw2").input("BrandNewPass456!")
+        find_button(at, "Update password").click().run()
+        self.assertFalse(at.exception, [e.value for e in at.exception])
+        self.assertEqual(at.session_state["auth_step"], "main")
+        self.assertTrue(ab.GradeAppBackend().sign_in("student@apex.edu", "BrandNewPass456!")["success"])
+
+    def test_markdown_in_a_name_is_escaped_not_rendered(self):
+        backend = ab.GradeAppBackend()
+        hostile = "![x](http://evil.test/a.png) **bold**"
+        res = backend.sign_up(hostile, "md@school.edu", "StrongPass123!", role="faculty")
+        self.assertTrue(backend.verify_signup_otp("md@school.edu", res["otp_code"])["success"])
+        at = self.new_app()
+        at.text_input[0].input("md@school.edu")
+        at.text_input[1].input("StrongPass123!")
+        find_button(at, "Sign In").click().run()
+        self.assertFalse(at.exception, [e.value for e in at.exception])
+        sidebar_markdown = " ".join(m.value for m in at.sidebar.markdown)
+        self.assertIn("evil", sidebar_markdown)
+        self.assertNotIn("![x](", sidebar_markdown)
+        self.assertNotIn("**bold**", sidebar_markdown)
+
+
+class TestRoles(UiTestCase):
+    def test_faculty_can_open_every_page_they_are_offered(self):
+        at = self.login("teacher@apex.edu")
+        self.assertEqual(self.nav_options(at), [STUDIO, GRADEBOOK, CARD, TASKS])
+        for page in self.nav_options(at):
+            self.goto(at, page)
+        self.goto(at, GRADEBOOK)
+        self.assertEqual(at.header[0].value, "🏫 Class Gradebook")
+        self.assertEqual(len(at.metric), 5)
+        self.assertEqual(at.metric[0].value, "5")  # five students in the demo class
+
+    def test_student_has_no_gradebook_or_settings(self):
+        at = self.login("student@apex.edu")
+        self.assertEqual(self.nav_options(at), [STUDIO, CARD, TASKS])
+        for page in self.nav_options(at):
+            self.goto(at, page)
+
+
+    def test_navigation_state_does_not_leak_between_users(self):
+        at = self.login("teacher@apex.edu")
+        self.goto(at, GRADEBOOK)
+        find_button(at, "Sign out").click().run()
+        at.button(key="demo_student@apex.edu").click().run()
+        self.assertFalse(at.exception, [e.value for e in at.exception])
+        self.assertEqual(at.session_state["user"]["role"], "student")
+        self.assertEqual(at.session_state["nav"], STUDIO)
+        self.assertEqual(at.header[0].value, "📝 Student Studio")
+        self.assertEqual(self.nav_options(at), [STUDIO, CARD, TASKS])
+
+    def test_admin_gets_settings_but_not_the_gateway_by_default(self):
+        at = self.login("admin@apex.edu")
+        self.assertEqual(self.nav_options(at), [STUDIO, GRADEBOOK, CARD, TASKS, SETTINGS])
+        self.goto(at, SETTINGS)
+
+    def test_gateway_page_is_limited_to_superadmins(self):
+        with mock.patch.dict(os.environ, {"APEX_SUPERADMINS": "admin@apex.edu"}):
+            self.assertIn(GATEWAY, self.nav_options(self.login("admin@apex.edu")))
+            self.assertNotIn(GATEWAY, self.nav_options(self.login("teacher@apex.edu")))
+            at = self.login("admin@apex.edu")
+            self.goto(at, GATEWAY)
+
+    def test_sign_out_clears_the_session(self):
+        at = self.login("teacher@apex.edu")
+        find_button(at, "Sign out").click().run()
+        self.assertFalse(at.exception, [e.value for e in at.exception])
+        self.assertIsNone(at.session_state["user"])
+        self.assertEqual(at.title[0].value, "🎓 Apex Grade Studio")
+
+    def test_sandboxes_are_isolated_between_sessions(self):
+        teacher = self.login("teacher@apex.edu")
+        student = self.login("student@apex.edu")
+        teacher_names = {s["name"] for s in teacher.session_state["class_data"]["students"]}
+        student_names = {s["name"] for s in student.session_state["class_data"]["students"]}
+        self.assertEqual(len(teacher_names), 5)
+        self.assertEqual(student_names, {"Alexander Chen"})
+
+
+class TestStudioAndTasks(UiTestCase):
+    def test_studio_shows_live_diagnostics(self):
+        at = self.login("teacher@apex.edu")
+        labels = [m.label for m in at.metric]
+        self.assertEqual(labels, ["Overall", "Grade", "Weighted GPA", "Subjects passed"])
+        self.assertEqual(at.metric[0].value, "93.00%")  # Alexander Chen
+        text = " ".join(e.value for e in list(at.success) + list(at.error))
+        self.assertIn("Strongest", text)
+        self.assertIn("Computer Science", text)
+        self.assertIn("Weakest", text)
+        self.assertIn("World Literature", text)
+
+    def test_convert_weakest_subject_to_task(self):
+        at = self.login("teacher@apex.edu")
+        backend = ab.GradeAppBackend()
+        before = len(backend.get_user_tasks("teacher@apex.edu"))
+        find_button(at, "⚡ Convert to Study Action Task").click().run()
+        self.assertFalse(at.exception, [e.value for e in at.exception])
+        tasks = backend.get_user_tasks("teacher@apex.edu")
+        self.assertEqual(len(tasks), before + 1)
+        created = next(t for t in tasks if t["title"].startswith("Focus Revision"))
+        self.assertEqual(created["subject"], "World Literature")
+        self.assertEqual(created["priority"], "high")
+
+    def test_task_lifecycle(self):
+        at = self.login("student@apex.edu")
+        self.goto(at, TASKS)
+        backend = ab.GradeAppBackend()
+        start = len(backend.get_user_tasks("student@apex.edu"))
+        at.text_input[0].input("Revise thermodynamics")
+        find_button(at, "Add task").click().run()
+        self.assertFalse(at.exception, [e.value for e in at.exception])
+        tasks = backend.get_user_tasks("student@apex.edu")
+        self.assertEqual(len(tasks), start + 1)
+        new = next(t for t in tasks if t["title"] == "Revise thermodynamics")
+
+        at.checkbox(key=f"task_done_{new['id']}").check().run()
+        self.assertTrue(next(t for t in backend.get_user_tasks("student@apex.edu") if t["id"] == new["id"])["completed"])
+
+        at.button(key=f"task_del_{new['id']}").click().run()
+        self.assertFalse(at.exception, [e.value for e in at.exception])
+        self.assertFalse(any(t["id"] == new["id"] for t in backend.get_user_tasks("student@apex.edu")))
+
+    def test_empty_task_title_is_rejected(self):
+        at = self.login("student@apex.edu")
+        self.goto(at, TASKS)
+        find_button(at, "Add task").click().run()
+        self.assertTrue(any("empty" in e.value.lower() for e in at.error))
+
+    def test_report_card_page_renders_for_every_template(self):
+        at = self.login("teacher@apex.edu")
+        self.goto(at, CARD)
+        for template in ("ivy", "modern", "stem"):
+            at.selectbox(key="card_template").set_value(template).run()
+            self.assertFalse(at.exception, [e.value for e in at.exception])
+
+
+class TestRealEmailMode(UiTestCase):
+    ENV = {"APEX_REQUIRE_REAL_EMAIL": "1"}
+
+    def test_signup_is_refused_without_a_provider(self):
+        at = self.new_app()
+        self.assertTrue(any("not configured" in w.value for w in at.warning))
+        at.text_input(key="su_name").input("Eve Example")
+        at.text_input(key="su_email").input("eve@school.edu")
+        at.text_input(key="su_pw").input("StrongPass123!")
+        at.button(key="su_submit").click().run()
+        self.assertFalse(at.exception, [e.value for e in at.exception])
+        self.assertEqual(at.session_state["auth_step"], "main")
+        self.assertTrue(any("not configured" in e.value for e in at.error))
+        self.assertFalse(ab.GradeAppBackend().sign_in("eve@school.edu", "StrongPass123!")["success"])
+
+
+@unittest.skipIf(AppTest is None, "streamlit is not installed")
+class TestHelpers(unittest.TestCase):
+    """Pure helpers that the headless harness cannot reach (data editor, charts, escaping)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib
+
+        cls.app = importlib.import_module("streamlit_app")
+
+    def frame(self, rows):
+        import pandas as pd
+
+        return pd.DataFrame(rows, columns=["Subject", "Obtained", "Max", "Credits"])
+
+    def test_md_escapes_markdown_and_emoji_shortcodes(self):
+        escaped = self.app.md("![x](http://a.b) **b** `c` :smile: $x$ <i>")
+        for raw in ("![x](", "**", "`c`", ":smile:", "<i>"):
+            self.assertNotIn(raw, escaped)
+        self.assertEqual(self.app.md(None), "")
+
+    def test_editor_rows_become_validated_subjects(self):
+        valid, problems = self.app.subjects_from_frame(
+            self.frame(
+                [
+                    ["Math", 90, 100, 4],
+                    ["  Art  ", 33, 50, None],          # missing credits -> 1.0, name trimmed
+                    [None, 0, 100, 1],                  # untouched new row (editor defaults) is ignored
+                    ["", 40, 100, 1],                   # numbers but no name -> reported
+                    ["Physics", 120, 100, 1],           # obtained > max -> reported
+                    ["Chem", float("nan"), None, None],  # blanks fall back to 0 / 100 / 1
+                ]
+            )
+        )
+        self.assertEqual([s["name"] for s in valid], ["Math", "Art", "Chem"])
+        self.assertEqual(valid[1], {"id": 2, "name": "Art", "obtained": 33.0, "max": 50.0, "credits": 1.0})
+        self.assertEqual(valid[2]["obtained"], 0.0)
+        self.assertEqual(len(problems), 2)
+        self.assertTrue(any("Row 4" in p and "empty" in p for p in problems))
+        self.assertTrue(any("Row 5" in p and "exceed" in p for p in problems))
+
+    def test_empty_editor_frame(self):
+        self.assertEqual(self.app.subjects_from_frame(self.frame([])), ([], []))
+
+    def test_subjects_frame_round_trip(self):
+        subjects = ab.DEFAULT_COHORT_CLASS["students"][0]["subjects"]
+        valid, problems = self.app.subjects_from_frame(self.app.subjects_frame(subjects))
+        self.assertEqual(problems, [])
+        self.assertEqual(valid, subjects)
+        self.assertEqual(len(self.app.subjects_frame([])), 0)
+
+    def test_charts_build_for_normal_duplicate_and_empty_data(self):
+        report = ab.evaluate_student_report(
+            {"name": "X", "rollNo": "1", "subjects": [{"name": "Math", "obtained": 90, "max": 100}, {"name": "Math", "obtained": 20, "max": 100}, {"name": "Art", "obtained": 55, "max": 100}]}
+        )
+        fig = self.app.subject_chart(report, 40.0)
+        labels = list(fig.data[0].y)
+        self.assertEqual(len(set(labels)), 3, "duplicate subject names must not merge into one bar")
+        self.assertIn("✗ FAIL", " ".join(fig.data[0].text))
+        self.assertEqual(fig.data[0].marker.color, (self.app.SERIES_BLUE, self.app.CRITICAL_RED, self.app.SERIES_BLUE))
+        empty = ab.compute_cohort_analytics([])
+        empty["grade_counts"] = {}
+        self.assertEqual(list(self.app.grade_chart(empty, "no-such-system").data[0].x)[0], "A+")
+        stats = ab.compute_cohort_analytics([ab.evaluate_student_report(copy_student) for copy_student in ab.DEFAULT_COHORT_CLASS["students"]])
+        self.assertEqual(sum(self.app.grade_chart(stats, "standard").data[0].y), 5)
+
+
+if __name__ == "__main__":
+    unittest.main()
