@@ -14,8 +14,24 @@ Course: AI-Assisted Software Development - Project 1
 """
 
 import sys
-import csv
+from datetime import date
 from typing import List, Dict, Any, Tuple
+
+
+def _configure_output() -> None:
+    """Never crash on glyphs the console encoding cannot represent (e.g. cp1252 on Windows)."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
+def today_label() -> str:
+    """Human-readable issue date used on report cards."""
+    return date.today().strftime("%B %d, %Y")
 
 
 # ============================================================================
@@ -136,7 +152,9 @@ def generate_overall_report(student_info: Dict[str, Any], raw_subjects: List[Dic
     failed_subjects = [s for s in evaluated_subjects if not s["is_passed"]]
     failed_count = len(failed_subjects)
 
-    if overall_pct >= 75.0 and failed_count == 0:
+    if not evaluated_subjects:
+        status = "NO SUBJECTS"
+    elif overall_pct >= 75.0 and failed_count == 0:
         status = "PASSED WITH DISTINCTION"
     elif failed_count == 0 and overall_pct >= PASSING_PERCENTAGE:
         status = "PASSED"
@@ -205,7 +223,7 @@ def prompt_non_empty_string(prompt_text: str, default_val: str = "") -> str:
             sys.exit(0)
 
 
-def prompt_positive_number(prompt_text: str, max_limit: float = 1000.0, default_val: float = None) -> float:
+def prompt_positive_number(prompt_text: str, max_limit: float = 1000.0, default_val: float = None, min_limit: float = 0.0) -> float:
     """Robust numeric validator with try/except."""
     while True:
         try:
@@ -215,6 +233,9 @@ def prompt_positive_number(prompt_text: str, max_limit: float = 1000.0, default_
             val = float(raw)
             if val < 0:
                 print("  [Error] Number cannot be negative. Please enter a value >= 0.")
+                continue
+            if val < min_limit:
+                print(f"  [Error] Value must be at least {min_limit:g}.")
                 continue
             if val > max_limit:
                 print(f"  [Error] Value cannot exceed {max_limit}.")
@@ -242,7 +263,7 @@ def print_ascii_report_card(report: Dict[str, Any]) -> None:
     print(f"{'ACADEMIC PERFORMANCE & GRADE REPORT CARD':^{width}}")
     print(f"{student.get('school', 'Apex International Academy'):^{width}}")
     print("=" * width)
-    print(f" Student Name : {student.get('name', 'N/A'):<34} Date : {student.get('date', 'Today')}")
+    print(f" Student Name : {student.get('name', 'N/A'):<34} Date : {student.get('date') or today_label()}")
     print(f" Roll Number  : {student.get('roll', 'N/A'):<34} Class: {student.get('class', 'General')}")
     print(f" Academic Term: {student.get('term', 'Annual Examination'):<52}")
     print("-" * width)
@@ -263,16 +284,16 @@ def print_ascii_report_card(report: Dict[str, Any]) -> None:
     print("-" * width)
 
     # Challenge Feature Section
-    print(f" [★ CHALLENGE FEATURE: SUBJECT PROFICIENCY DIAGNOSTICS ★]")
+    print(" [★ CHALLENGE FEATURE: SUBJECT PROFICIENCY DIAGNOSTICS ★]")
     if insights["is_uniform"]:
         print(f"  Uniform Performance: Scored identically across all subjects ({insights['highest_pct']}%).")
     else:
         strong_names = ", ".join(s["name"] for s in insights["strongest"])
         weak_names = ", ".join(s["name"] for s in insights["weakest"])
         print(f"  🌟 STRONGEST SUBJECT : {strong_names} ({insights['highest_pct']:.2f}%)")
-        print(f"     Feedback          : Exceptional aptitude! Potential for advanced honors work.")
+        print("     Feedback          : Exceptional aptitude! Potential for advanced honors work.")
         print(f"  🎯 WEAKEST SUBJECT   : {weak_names} ({insights['lowest_pct']:.2f}%)")
-        print(f"     Feedback          : Priority growth area. Recommended 30 mins daily guided revision.")
+        print("     Feedback          : Priority growth area. Recommended 30 mins daily guided revision.")
 
     print("-" * width)
     print(f" Teacher's Remarks  : \"{report['remarks']}\"")
@@ -348,16 +369,16 @@ def interactive_cli() -> None:
         "class": grade_class,
         "term": "Annual Academic Term",
         "school": school,
-        "date": "Today"
+        "date": today_label()
     }
 
-    num_subjects = int(prompt_positive_number("\nHow many subjects do you want to enter? (min 1): ", max_limit=20, default_val=3))
+    num_subjects = int(prompt_positive_number("\nHow many subjects do you want to enter? (min 1): ", max_limit=20, default_val=3, min_limit=1))
     subjects = []
     print(f"\n--- Entering Marks for {num_subjects} Subjects ---")
     for i in range(1, num_subjects + 1):
         print(f"\n[Subject #{i}]")
         sub_name = prompt_non_empty_string(f"  Name of subject #{i}: ", default_val=f"Subject {i}")
-        max_m = prompt_positive_number(f"  Maximum marks for '{sub_name}' [Default 100]: ", max_limit=1000.0, default_val=100.0)
+        max_m = prompt_positive_number(f"  Maximum marks for '{sub_name}' [Default 100]: ", max_limit=1000.0, default_val=100.0, min_limit=1.0)
         crd = prompt_positive_number(f"  Credit hours for '{sub_name}' [Default 1.0]: ", max_limit=20.0, default_val=1.0)
         
         while True:
@@ -374,6 +395,7 @@ def interactive_cli() -> None:
 
 
 if __name__ == "__main__":
+    _configure_output()
     if "--demo" in sys.argv:
         run_sample_demo()
     else:

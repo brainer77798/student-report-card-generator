@@ -9,13 +9,19 @@ Tests:
 - Error handling
 """
 
+import os
+import subprocess
+import sys
 import unittest
+from unittest import mock
+
 from grade_generator import (
     get_grade_info,
     evaluate_subject,
     identify_strongest_and_weakest,
     generate_overall_report,
-    GRADE_SCALE
+    prompt_positive_number,
+    today_label,
 )
 
 
@@ -112,6 +118,37 @@ class TestGradeCalculator(unittest.TestCase):
         ]
         rep = generate_overall_report(student, raw)
         self.assertIn("COMPARTMENT", rep["status"])
+
+    def test_report_with_no_subjects_is_not_reported_as_a_failure_count(self):
+        """Regression: an empty report used to read 'FAILED (Failed in 0 subjects)'."""
+        rep = generate_overall_report({"name": "Nobody"}, [])
+        self.assertEqual(rep["status"], "NO SUBJECTS")
+        self.assertFalse(rep["is_passed"])
+
+    def test_today_label_is_a_real_date(self):
+        label = today_label()
+        self.assertNotEqual(label, "Today")
+        self.assertRegex(label, r"^[A-Z][a-z]+ [0-9]{2}, [0-9]{4}$")
+
+    def test_prompt_enforces_minimum(self):
+        """Regression: 'How many subjects? (min 1)' accepted 0."""
+        with mock.patch("builtins.input", side_effect=["0", "0.5", "2"]), mock.patch("builtins.print") as printed:
+            self.assertEqual(prompt_positive_number("n: ", max_limit=20, default_val=3, min_limit=1), 2.0)
+        self.assertEqual(printed.call_count, 2)
+        with mock.patch("builtins.input", return_value=""):
+            self.assertEqual(prompt_positive_number("n: ", default_val=3, min_limit=1), 3.0)
+
+    def test_demo_survives_a_console_that_cannot_encode_the_glyphs(self):
+        """Regression: --demo crashed with UnicodeEncodeError on Windows (cp1252) when output was piped."""
+        env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+        proc = subprocess.run(
+            [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "grade_generator.py"), "--demo"],
+            capture_output=True,
+            env=env,
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+        self.assertIn(b"CLASSROOM COHORT SUMMARY", proc.stdout)
 
 
 if __name__ == "__main__":
