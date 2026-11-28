@@ -119,5 +119,55 @@ const AuthManager = require('./js/auth.js');
   assert.strictEqual(updatedLogin.success, true);
   console.log('✓ Forgot Password & Reset flow passed.');
 
-  console.log('\nAll 10 Enterprise test suites passed with 100% success!');
+  // Test 11: Multi-Tenant Account Sandboxing & Task Isolation
+  const userAlice = { id: 'usr_alice_99', email: 'alice@school.edu', name: 'Alice Walker', role: 'student' };
+  const userBob = { id: 'usr_bob_88', email: 'bob@school.edu', name: 'Bob Roberts', role: 'faculty' };
+
+  // Load Alice's sandbox and verify independent isolation
+  const aliceSandbox = StorageManager.loadUserDataForAccount(userAlice);
+  assert.ok(aliceSandbox.classData);
+  assert.strictEqual(aliceSandbox.email, 'alice@school.edu');
+
+  // Alice adds a private task
+  const aliceTaskRes = StorageManager.addTask(userAlice, {
+    title: "Alice's Private Biology Revision",
+    subject: "Biology",
+    priority: "high"
+  });
+  assert.strictEqual(aliceTaskRes.success, true);
+  assert.ok(aliceTaskRes.task.id);
+
+  // Load Bob's sandbox and verify Alice's task does NOT exist in Bob's sandbox
+  const bobSandbox = StorageManager.loadUserDataForAccount(userBob);
+  assert.ok(bobSandbox.classData);
+  assert.strictEqual(bobSandbox.email, 'bob@school.edu');
+  assert.strictEqual(bobSandbox.tasks.some(t => t.title.includes("Alice")), false);
+
+  // Bob adds his own private task
+  const bobTaskRes = StorageManager.addTask(userBob, {
+    title: "Bob's Faculty Curriculum Meeting",
+    subject: "Administration",
+    priority: "medium"
+  });
+  assert.strictEqual(bobTaskRes.success, true);
+
+  // Reload Alice's sandbox and verify Bob's task does NOT exist in Alice's sandbox
+  const aliceReloaded = StorageManager.loadUserDataForAccount(userAlice);
+  assert.strictEqual(aliceReloaded.tasks.some(t => t.title === "Alice's Private Biology Revision"), true);
+  assert.strictEqual(aliceReloaded.tasks.some(t => t.title.includes("Bob")), false);
+
+  // Toggle task completion
+  const toggleRes = StorageManager.toggleTask(userAlice, aliceTaskRes.task.id);
+  assert.strictEqual(toggleRes.success, true);
+  assert.strictEqual(toggleRes.completed, true);
+
+  // Delete task
+  const delRes = StorageManager.deleteTask(userAlice, aliceTaskRes.task.id);
+  assert.strictEqual(delRes.success, true);
+  const aliceAfterDelete = StorageManager.getTasks(userAlice);
+  assert.strictEqual(aliceAfterDelete.some(t => t.id === aliceTaskRes.task.id), false);
+
+  console.log('✓ Multi-Tenant Account Sandboxing & Task Isolation passed.');
+
+  console.log('\nAll 11 Enterprise test suites passed with 100% success!');
 })();

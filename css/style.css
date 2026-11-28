@@ -1683,6 +1683,312 @@ body {
 }
 
 /* ==========================================================================
+   ACADEMIC STUDY TASKS & SANDBOXED ACTION PLANNER
+   ========================================================================== */
+.task-badge {
+  background: var(--danger-500, #ef4444);
+  color: #ffffff;
+  padding: 0.1rem 0.45rem;
+  font-size: 0.7rem;
+  border-radius: 9999px;
+  font-weight: 700;
+  margin-left: 0.25rem;
+}
+
+.tasks-banner-card {
+  background: linear-gradient(135deg, rgba(79, 70, 229, 0.08) 0%, rgba(147, 51, 234, 0.05) 100%);
+  border: 1px solid rgba(99, 102, 241, 0.2);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.5rem;
+  padding: 1.5rem;
+}
+
+.tasks-banner-content {
+  flex: 1 1 340px;
+}
+
+.tasks-banner-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.725rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  background: #ede9fe;
+  color: #6366f1;
+  padding: 0.2rem 0.6rem;
+  border-radius: 9999px;
+  margin-bottom: 0.5rem;
+}
+
+.tasks-banner-content h2 {
+  font-size: 1.35rem;
+  font-weight: 800;
+  color: var(--text-main);
+  margin-bottom: 0.35rem;
+}
+
+.tasks-banner-content p {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  line-height: 1.45;
+  margin: 0;
+}
+
+.tasks-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.75rem;
+  flex: 1 1 380px;
+}
+
+.task-stat-box {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 0.75rem 0.5rem;
+  text-align: center;
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.2s ease;
+}
+
+.task-stat-box:hover {
+  transform: translateY(-2px);
+}
+
+.task-stat-val {
+  display: block;
+  font-size: 1.4rem;
+  font-weight: 800;
+  font-family: var(--font-mono);
+  color: var(--text-main);
+}
+
+.task-stat-val.val-pending {
+  color: #3b82f6;
+}
+
+.task-stat-val.val-completed {
+  color: #10b981;
+}
+
+.task-stat-val.val-urgent {
+  color: #ef4444;
+}
+
+.task-stat-lbl {
+  display: block;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  margin-top: 0.2rem;
+}
+
+.task-create-grid {
+  display: grid;
+  grid-template-columns: 2fr 1fr 1fr 1fr auto;
+  gap: 0.75rem;
+  align-items: flex-end;
+}
+
+@media (max-width: 900px) {
+  .task-create-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.task-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.task-filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.task-pill-btn {
+  padding: 0.35rem 0.75rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  border-radius: 9999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: var(--transition);
+}
+
+.task-pill-btn:hover {
+  background: var(--bg-body);
+  color: var(--text-main);
+}
+
+.task-pill-btn.active {
+  background: var(--primary-600);
+  color: #ffffff;
+  border-color: var(--primary-600);
+  box-shadow: 0 2px 4px rgba(79, 70, 229, 0.25);
+}
+
+.tasks-list-container {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.task-item-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.85rem 1rem;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  transition: var(--transition);
+  gap: 1rem;
+}
+
+.task-item-card:hover {
+  border-color: rgba(99, 102, 241, 0.4);
+  box-shadow: var(--shadow-sm);
+}
+
+.task-item-card.is-completed {
+  opacity: 0.65;
+  background: var(--bg-body);
+}
+
+.task-item-left {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  flex: 1;
+}
+
+.task-checkbox-custom {
+  width: 20px;
+  height: 20px;
+  cursor: pointer;
+  accent-color: var(--primary-600);
+  flex-shrink: 0;
+}
+
+.task-text-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.task-title-text {
+  font-size: 0.925rem;
+  font-weight: 600;
+  color: var(--text-main);
+  transition: var(--transition);
+}
+
+.task-item-card.is-completed .task-title-text {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.task-meta-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.75rem;
+}
+
+.task-subject-tag {
+  background: rgba(99, 102, 241, 0.1);
+  color: var(--primary-600);
+  padding: 0.1rem 0.5rem;
+  border-radius: 4px;
+  font-weight: 600;
+}
+
+.task-priority-tag {
+  padding: 0.1rem 0.45rem;
+  border-radius: 4px;
+  font-weight: 700;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+}
+
+.task-priority-tag.priority-high {
+  background: #fee2e2;
+  color: #dc2626;
+}
+
+.task-priority-tag.priority-medium {
+  background: #fef3c7;
+  color: #d97706;
+}
+
+.task-priority-tag.priority-low {
+  background: #e0f2fe;
+  color: #0284c7;
+}
+
+.task-due-tag {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.task-due-tag.overdue {
+  color: #dc2626;
+  font-weight: 700;
+}
+
+.task-action-btns {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.task-btn-delete {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-muted);
+  padding: 0.25rem 0.5rem;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: var(--transition);
+  font-size: 0.85rem;
+}
+
+.task-btn-delete:hover {
+  background: #fee2e2;
+  color: #dc2626;
+  border-color: #fca5a5;
+}
+
+.task-empty-state {
+  text-align: center;
+  padding: 2.5rem 1rem;
+  color: var(--text-muted);
+}
+
+.task-empty-state .empty-icon {
+  font-size: 2.2rem;
+  margin-bottom: 0.5rem;
+  display: block;
+}
+
+/* ==========================================================================
    PRINT MEDIA STYLESHEET (Single & Batch Clean 1-Page Report Card Export)
    ========================================================================== */
 @media print {
@@ -1700,6 +2006,7 @@ body {
   .modal-backdrop,
   .user-dropdown-menu,
   #studio-panel,
+  #tasks-panel,
   #roster-panel,
   #learning-panel {
     display: none !important;

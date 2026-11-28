@@ -35,6 +35,9 @@
         <button class="tab-btn active" id="tab-studio" data-target="studio-panel" role="tab" aria-selected="true">
           ✏️ Student Studio
         </button>
+        <button class="tab-btn" id="tab-tasks" data-target="tasks-panel" role="tab" aria-selected="false">
+          📋 Study Tasks & Goals <span class="badge task-badge" id="tasks-pending-badge" style="display:none;">0</span>
+        </button>
         <button class="tab-btn" id="tab-roster" data-target="roster-panel" role="tab" aria-selected="false">
           👥 Class Gradebook
         </button>
@@ -317,6 +320,9 @@
                     </div>
                     <div class="challenge-subject-name" id="weakest-name">Calculating...</div>
                     <p class="challenge-advice" id="weakest-advice">Add subjects to evaluate focus areas.</p>
+                    <button type="button" class="btn btn-sm btn-outline" id="weakest-convert-task-btn" style="width: 100%; margin-top: 0.5rem; font-size: 0.75rem; border-color: rgba(239, 68, 68, 0.4); color: #dc2626; display: flex; align-items: center; justify-content: center; gap: 0.35rem;" title="Create an account-sandboxed study task for your weakest subject">
+                      <span>⚡ Convert to Study Action Task</span>
+                    </button>
                   </div>
                 </div>
 
@@ -335,6 +341,100 @@
             </div>
           </aside>
 
+        </div>
+
+      </section>
+
+
+      <!-- ===================================================================
+           VIEW: ACADEMIC STUDY TASKS & ACTION GOALS (SANDBOXED PER USER)
+           =================================================================== -->
+      <section id="tasks-panel" class="view-panel" role="tabpanel" aria-labelledby="tab-tasks">
+        
+        <!-- Sandboxed Account Banner & KPI Dashboard -->
+        <div class="tasks-banner-card card">
+          <div class="tasks-banner-content">
+            <div class="tasks-banner-pill">
+              <span>🔒 Account Sandboxed Workspace</span>
+            </div>
+            <h2>📋 Academic Study Tasks & Action Goals</h2>
+            <p>
+              Each account has its own completely isolated sandbox. Every task, deadline, and diagnostic goal created here belongs strictly to <strong id="tasks-user-owner-name">your account</strong> and is never visible to other students or faculty.
+            </p>
+          </div>
+          <div class="tasks-stats-grid">
+            <div class="task-stat-box">
+              <span class="task-stat-val" id="task-stat-total">0</span>
+              <span class="task-stat-lbl">Total Tasks</span>
+            </div>
+            <div class="task-stat-box">
+              <span class="task-stat-val val-pending" id="task-stat-pending">0</span>
+              <span class="task-stat-lbl">Pending</span>
+            </div>
+            <div class="task-stat-box">
+              <span class="task-stat-val val-completed" id="task-stat-completed">0</span>
+              <span class="task-stat-lbl">Completed</span>
+            </div>
+            <div class="task-stat-box">
+              <span class="task-stat-val val-urgent" id="task-stat-high">0</span>
+              <span class="task-stat-lbl">High Priority</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Task Creator Form -->
+        <div class="card" style="margin-top: 1.25rem;">
+          <h3 style="font-size: 1.05rem; font-weight: 800; margin-bottom: 0.85rem; display: flex; align-items: center; gap: 0.5rem;">
+            <span>➕</span> Add Sandboxed Academic Task
+          </h3>
+          <form id="task-create-form" class="task-create-grid">
+            <div class="form-group form-col-wide">
+              <label class="form-label" for="task-input-title">Task Description / Study Objective *</label>
+              <input type="text" id="task-input-title" class="form-control" placeholder="e.g. Master Calculus formulas & complete practice test" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="task-input-subject">Enrolled Subject</label>
+              <select id="task-input-subject" class="form-control">
+                <option value="General Academic">General Academic</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="task-input-priority">Priority</label>
+              <select id="task-input-priority" class="form-control">
+                <option value="high">🔴 High Priority</option>
+                <option value="medium" selected>🟡 Medium Priority</option>
+                <option value="low">🔵 Low Priority</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="task-input-duedate">Due Date</label>
+              <input type="date" id="task-input-duedate" class="form-control">
+            </div>
+            <div class="form-group form-col-action">
+              <button type="submit" class="btn btn-primary" id="btn-save-task" style="width: 100%; height: 38px;">
+                <span>➕ Add Task</span>
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Tasks Filter & List -->
+        <div class="card" style="margin-top: 1.25rem;">
+          <div class="task-filter-row">
+            <div class="task-filter-pills" id="task-filter-pills">
+              <button type="button" class="task-pill-btn active" data-filter="all">All (<span id="task-cnt-all">0</span>)</button>
+              <button type="button" class="task-pill-btn" data-filter="pending">Pending (<span id="task-cnt-pending">0</span>)</button>
+              <button type="button" class="task-pill-btn" data-filter="completed">Completed (<span id="task-cnt-completed">0</span>)</button>
+              <button type="button" class="task-pill-btn" data-filter="high">High Priority (<span id="task-cnt-high">0</span>)</button>
+            </div>
+            <div class="task-search-wrapper">
+              <input type="text" id="task-search-input" class="form-control" placeholder="🔍 Search tasks..." style="padding: 0.35rem 0.65rem; font-size: 0.85rem; width: 220px;">
+            </div>
+          </div>
+
+          <div id="tasks-list-container" class="tasks-list-container" style="margin-top: 1rem;">
+            <!-- Dynamically populated tasks -->
+          </div>
         </div>
 
       </section>

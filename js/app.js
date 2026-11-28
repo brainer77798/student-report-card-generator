@@ -14,13 +14,19 @@
  */
 
 document.addEventListener('DOMContentLoaded', () => {
-  // 1. Application State
+  // 1. Application State & User Sandboxing
+  const initialUser = AuthManager.getCurrentUser() || AuthManager.DEFAULT_ACCOUNTS[0];
+  const initialSandbox = StorageManager.loadUserDataForAccount(initialUser);
+
   const state = {
-    classData: StorageManager.loadActiveClass(),
+    classData: initialSandbox.classData,
+    tasks: initialSandbox.tasks || [],
     activeStudentIndex: 0,
     activeTab: 'studio-panel',
+    taskFilter: 'all',
+    taskSearch: '',
     theme: localStorage.getItem('gradeapp_theme') || 'light',
-    currentUser: AuthManager.getCurrentUser() || null,
+    currentUser: initialUser,
     teacherSignatureDataUrl: null,
     principalSignatureDataUrl: null,
     searchFilter: '',
@@ -206,6 +212,29 @@ document.addEventListener('DOMContentLoaded', () => {
   const openTeacherSigBtn = document.getElementById('open-teacher-sig-btn');
   const openPrincipalSigBtn = document.getElementById('open-principal-sig-btn');
 
+  // DOM Elements - Task Management & Sandboxing
+  const taskCreateForm = document.getElementById('task-create-form');
+  const taskInputTitle = document.getElementById('task-input-title');
+  const taskInputSubject = document.getElementById('task-input-subject');
+  const taskInputPriority = document.getElementById('task-input-priority');
+  const taskInputDuedate = document.getElementById('task-input-duedate');
+  const taskFilterPills = document.getElementById('task-filter-pills');
+  const taskSearchInput = document.getElementById('task-search-input');
+  const tasksListContainer = document.getElementById('tasks-list-container');
+  const tasksPendingBadge = document.getElementById('tasks-pending-badge');
+  const tasksUserOwnerName = document.getElementById('tasks-user-owner-name');
+  const weakestConvertTaskBtn = document.getElementById('weakest-convert-task-btn');
+
+  // KPI elements
+  const taskStatTotal = document.getElementById('task-stat-total');
+  const taskStatPending = document.getElementById('task-stat-pending');
+  const taskStatCompleted = document.getElementById('task-stat-completed');
+  const taskStatHigh = document.getElementById('task-stat-high');
+  const taskCntAll = document.getElementById('task-cnt-all');
+  const taskCntPending = document.getElementById('task-cnt-pending');
+  const taskCntCompleted = document.getElementById('task-cnt-completed');
+  const taskCntHigh = document.getElementById('task-cnt-high');
+
   let currentSigTarget = 'teacher';
   let sigDrawing = false;
   let sigCtx = sigCanvas ? sigCanvas.getContext('2d') : null;
@@ -221,6 +250,7 @@ document.addEventListener('DOMContentLoaded', () => {
   loadStudentIntoStudio(getCurrentStudent());
   renderRosterTable();
   updateLiveDashboard();
+  renderTasksPanel();
 
   // =========================================================================
   // AUTHENTICATION & SECURITY CONTROLLER
@@ -230,7 +260,11 @@ document.addEventListener('DOMContentLoaded', () => {
       // Default to teacher demo if fresh session
       state.currentUser = AuthManager.DEFAULT_ACCOUNTS[0];
     }
+    const sandbox = StorageManager.loadUserDataForAccount(state.currentUser);
+    state.classData = sandbox.classData;
+    state.tasks = sandbox.tasks || [];
     updateUserProfileDisplay();
+    renderTasksPanel();
 
     // Attach password toggle buttons
     document.querySelectorAll('.password-toggle-btn').forEach(btn => {
@@ -492,7 +526,25 @@ document.addEventListener('DOMContentLoaded', () => {
       userDropdownMenu?.classList.remove('active');
       AuthManager.signOut();
       state.currentUser = null;
-      showToast('You have been signed out.');
+      state.tasks = [];
+      const guestSandbox = StorageManager.loadUserDataForAccount(null);
+      state.classData = guestSandbox.classData;
+      state.activeStudentIndex = 0;
+
+      if (userAvatar) userAvatar.textContent = 'G';
+      if (userNameDisp) userNameDisp.textContent = 'Guest';
+      if (userRoleBadge) {
+        userRoleBadge.textContent = 'GUEST';
+        userRoleBadge.className = 'user-role-badge role-student';
+      }
+
+      syncStudentDropdown();
+      loadStudentIntoStudio(getCurrentStudent());
+      renderRosterTable();
+      updateLiveDashboard();
+      renderTasksPanel();
+
+      showToast('You have been signed out. Sandbox session cleared.');
       openAuthModal('auth-sub-signin');
     });
 
@@ -522,7 +574,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Role-specific adaptations
     if (user.role === 'student') {
-      // Find matching student by name or roll number if exists
       const matchIdx = state.classData.students.findIndex(s => 
         (user.rollNo && s.rollNo.toLowerCase() === user.rollNo.toLowerCase()) ||
         s.name.toLowerCase() === user.name.toLowerCase()
@@ -530,18 +581,31 @@ document.addEventListener('DOMContentLoaded', () => {
       if (matchIdx !== -1) {
         state.activeStudentIndex = matchIdx;
       }
-      switchTab('report-card-panel');
     }
   }
 
   function handleSignInSuccess(user) {
     state.currentUser = user;
+    const sandbox = StorageManager.loadUserDataForAccount(user);
+    state.classData = sandbox.classData;
+    state.tasks = sandbox.tasks || [];
+    state.activeStudentIndex = 0;
+
     updateUserProfileDisplay();
     authModal?.classList.remove('active');
-    showToast(`✓ Welcome back, ${user.name}! (${user.roleLabel || user.role})`);
+
+    syncStudentDropdown();
+    loadStudentIntoStudio(getCurrentStudent());
+    renderRosterTable();
+    updateLiveDashboard();
+    renderTasksPanel();
+
+    showToast(`✓ Welcome, ${user.name}! Loaded your personal sandboxed workspace.`);
 
     if (user.role === 'student') {
-      switchTab('report-card-panel');
+      switchTab('studio-panel');
+    } else {
+      switchTab('roster-panel');
     }
   }
 
@@ -600,6 +664,8 @@ document.addEventListener('DOMContentLoaded', () => {
       populateReportCard();
     } else if (targetId === 'roster-panel') {
       renderRosterTable();
+    } else if (targetId === 'tasks-panel') {
+      renderTasksPanel();
     }
   }
 
@@ -660,6 +726,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (studentAttTotalInput) studentAttTotalInput.value = student.attendance?.total ?? 100;
 
     renderSubjectRows();
+    populateTaskSubjectDropdown();
   }
 
   function saveCurrentStudioToStudent() {
@@ -1863,6 +1930,218 @@ document.addEventListener('DOMContentLoaded', () => {
   updateInboxBadge();
 
   // =========================================================================
+  // ACADEMIC STUDY TASKS & SANDBOXED ACTION PLANNER CONTROLLER
+  // =========================================================================
+  function populateTaskSubjectDropdown() {
+    if (!taskInputSubject) return;
+    const currentVal = taskInputSubject.value;
+    taskInputSubject.innerHTML = '<option value="General Academic">General Academic</option>';
+    const std = getCurrentStudent();
+    if (std && Array.isArray(std.subjects)) {
+      std.subjects.forEach(sub => {
+        if (sub.name) {
+          const opt = document.createElement('option');
+          opt.value = sub.name;
+          opt.textContent = sub.name;
+          if (sub.name === currentVal) opt.selected = true;
+          taskInputSubject.appendChild(opt);
+        }
+      });
+    }
+  }
+
+  function renderTasksPanel() {
+    if (!tasksListContainer) return;
+    populateTaskSubjectDropdown();
+
+    if (tasksUserOwnerName) {
+      if (state.currentUser) {
+        tasksUserOwnerName.textContent = `${state.currentUser.name} (${state.currentUser.roleLabel || state.currentUser.role})`;
+      } else {
+        tasksUserOwnerName.textContent = 'Guest Workspace';
+      }
+    }
+
+    const tasks = state.tasks || [];
+    const total = tasks.length;
+    const completed = tasks.filter(t => t.completed).length;
+    const pending = total - completed;
+    const high = tasks.filter(t => !t.completed && t.priority === 'high').length;
+
+    if (taskStatTotal) taskStatTotal.textContent = total;
+    if (taskStatPending) taskStatPending.textContent = pending;
+    if (taskStatCompleted) taskStatCompleted.textContent = completed;
+    if (taskStatHigh) taskStatHigh.textContent = high;
+
+    if (taskCntAll) taskCntAll.textContent = total;
+    if (taskCntPending) taskCntPending.textContent = pending;
+    if (taskCntCompleted) taskCntCompleted.textContent = completed;
+    if (taskCntHigh) taskCntHigh.textContent = high;
+
+    if (tasksPendingBadge) {
+      if (pending > 0) {
+        tasksPendingBadge.textContent = pending;
+        tasksPendingBadge.style.display = 'inline-block';
+      } else {
+        tasksPendingBadge.style.display = 'none';
+      }
+    }
+
+    // Filter and search
+    let filtered = tasks;
+    if (state.taskFilter === 'pending') {
+      filtered = filtered.filter(t => !t.completed);
+    } else if (state.taskFilter === 'completed') {
+      filtered = filtered.filter(t => t.completed);
+    } else if (state.taskFilter === 'high') {
+      filtered = filtered.filter(t => t.priority === 'high');
+    }
+
+    if (state.taskSearch) {
+      const q = state.taskSearch.toLowerCase();
+      filtered = filtered.filter(t => 
+        (t.title && t.title.toLowerCase().includes(q)) ||
+        (t.subject && t.subject.toLowerCase().includes(q))
+      );
+    }
+
+    if (filtered.length === 0) {
+      tasksListContainer.innerHTML = `
+        <div class="task-empty-state">
+          <span class="empty-icon">🎯</span>
+          <p style="font-weight: 700; margin-bottom: 0.25rem;">No tasks found in this view</p>
+          <p style="font-size: 0.85rem;">Create a new academic study goal above or convert your weakest subject challenge insights!</p>
+        </div>
+      `;
+      return;
+    }
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+
+    tasksListContainer.innerHTML = filtered.map(task => {
+      const isOverdue = !task.completed && task.dueDate && task.dueDate < todayStr;
+      const priorityClass = `priority-${task.priority || 'medium'}`;
+      const priorityLabel = (task.priority === 'high' ? 'High' : (task.priority === 'low' ? 'Low' : 'Medium'));
+
+      return `
+        <div class="task-item-card ${task.completed ? 'is-completed' : ''}" data-task-id="${escapeHtml(task.id)}">
+          <div class="task-item-left">
+            <input type="checkbox" class="task-checkbox-custom" data-action="toggle" ${task.completed ? 'checked' : ''} title="Mark as done/pending">
+            <div class="task-text-body">
+              <span class="task-title-text">${escapeHtml(task.title)}</span>
+              <div class="task-meta-tags">
+                <span class="task-subject-tag">📚 ${escapeHtml(task.subject || 'General')}</span>
+                <span class="task-priority-tag ${priorityClass}">${priorityLabel}</span>
+                ${task.dueDate ? `
+                  <span class="task-due-tag ${isOverdue ? 'overdue' : ''}">
+                    📅 ${isOverdue ? '⚠️ Overdue: ' : 'Due: '} ${escapeHtml(task.dueDate)}
+                  </span>
+                ` : ''}
+              </div>
+            </div>
+          </div>
+          <div class="task-action-btns">
+            <button type="button" class="task-btn-delete" data-action="delete" title="Delete this task">
+              🗑️ Delete
+            </button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  // Task Creation Form Submit
+  taskCreateForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const title = taskInputTitle.value.trim();
+    if (!title) return;
+
+    const newTask = {
+      id: `tsk_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
+      title: title,
+      subject: taskInputSubject?.value || 'General Academic',
+      priority: taskInputPriority?.value || 'medium',
+      dueDate: taskInputDuedate?.value || '',
+      completed: false,
+      createdAt: new Date().toISOString()
+    };
+
+    if (!Array.isArray(state.tasks)) state.tasks = [];
+    state.tasks.unshift(newTask);
+    triggerAutoSave();
+    renderTasksPanel();
+    taskCreateForm.reset();
+    showToast(`✓ Task saved to your account!`);
+  });
+
+  // Task Checkbox Toggle & Delete
+  tasksListContainer?.addEventListener('click', (e) => {
+    const target = e.target;
+    const card = target.closest('.task-item-card');
+    if (!card) return;
+    const taskId = card.getAttribute('data-task-id');
+    const task = (state.tasks || []).find(t => t.id === taskId);
+    if (!task) return;
+
+    if (target.getAttribute('data-action') === 'toggle' || target.classList.contains('task-checkbox-custom')) {
+      task.completed = !task.completed;
+      triggerAutoSave();
+      renderTasksPanel();
+      showToast(task.completed ? '✓ Task completed!' : 'Task marked as pending.');
+    } else if (target.getAttribute('data-action') === 'delete' || target.closest('.task-btn-delete')) {
+      state.tasks = state.tasks.filter(t => t.id !== taskId);
+      triggerAutoSave();
+      renderTasksPanel();
+      showToast('🗑️ Task removed.');
+    }
+  });
+
+  // Task Filter Pills
+  taskFilterPills?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.task-pill-btn');
+    if (!btn) return;
+    const filter = btn.getAttribute('data-filter');
+    state.taskFilter = filter;
+    document.querySelectorAll('.task-pill-btn').forEach(b => b.classList.toggle('active', b === btn));
+    renderTasksPanel();
+  });
+
+  // Task Search
+  taskSearchInput?.addEventListener('input', (e) => {
+    state.taskSearch = e.target.value.trim();
+    renderTasksPanel();
+  });
+
+  // Weakest Area Convert to Task Action
+  weakestConvertTaskBtn?.addEventListener('click', () => {
+    const std = getCurrentStudent();
+    const valid = (std.subjects || []).filter(s => typeof s.obtained === 'number' && !isNaN(s.obtained) && s.max > 0);
+    const insights = GradeCalculator.identifyStrongestAndWeakest(valid);
+    if (!insights || !insights.weakest || insights.weakest.length === 0) {
+      showToast('⚠️ No subject data available yet to generate a focus task.');
+      return;
+    }
+    const weakSub = insights.weakest[0];
+    const taskTitle = `Focus Revision: Target ${weakSub.percentage.toFixed(1)}% in ${weakSub.name} (${insights.recommendations.weaknessTip || 'Focus on foundational topics'})`;
+
+    const newTask = {
+      id: `tsk_focus_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
+      title: taskTitle,
+      subject: weakSub.name,
+      priority: 'high',
+      dueDate: new Date(Date.now() + 86400000 * 3).toISOString().slice(0, 10),
+      completed: false,
+      createdAt: new Date().toISOString()
+    };
+
+    if (!Array.isArray(state.tasks)) state.tasks = [];
+    state.tasks.unshift(newTask);
+    triggerAutoSave();
+    switchTab('tasks-panel');
+    showToast(`⚡ Converted ${weakSub.name} to High-Priority Study Task!`);
+  });
+
+  // =========================================================================
   // THEME & PERSISTENCE
   // =========================================================================
   function applyTheme(theme) {
@@ -1887,7 +2166,15 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     clearTimeout(autoSaveTimeout);
     autoSaveTimeout = setTimeout(() => {
-      StorageManager.saveActiveClass(state.classData);
+      if (state.currentUser) {
+        StorageManager.saveUserDataForAccount(state.currentUser, {
+          classData: state.classData,
+          tasks: state.tasks,
+          preferences: { theme: state.theme }
+        });
+      } else {
+        StorageManager.saveActiveClass(state.classData);
+      }
       if (saveStatusIndicator) {
         saveStatusIndicator.textContent = '✓ Auto-Saved';
         saveStatusIndicator.style.opacity = '1';
