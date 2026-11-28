@@ -1,136 +1,126 @@
-# 🎓 Apex Grade Studio & Official Report Card Suite (Pro Edition)
+# 🎓 Apex Grade Studio & Official Report Card Suite
 
-An enterprise-ready, real-world academic grading, classroom gradebook, and certification platform designed for teachers, schools, academies, and students. Features single-student studios, complete **classroom gradebooks**, cohort statistical analytics, multi-template printable report cards with **anti-tamper QR verification**, **HTML5 digital signature pads**, and **production authentication & security workflows**.
+Academic grading, classroom gradebook and report-card generation for teachers, schools and students, in three editions that share the same grading rules:
 
-Includes the enhanced **Challenge Feature**: automated diagnostics that identify the student's **strongest** and **weakest** subjects with target grade deficits, personal mean deviations ($\Delta$), and structured 30-minute recovery plans.
+| Edition | What it is | Needs |
+|---|---|---|
+| **Web app** (`index.html` + `js/`) | Zero-install single-page app. Everything runs in the browser and is stored in `localStorage`. | A browser |
+| **Streamlit edition** (`streamlit_app.py` + `app_backend.py`) | Multi-user server app with a real database, e-mail verification, server-enforced roles and per-account private workspaces. | Python 3.10+, `pip install -r requirements.txt` |
+| **CLI** (`grade_generator.py`) | Terminal report card + cohort summary. | Python 3 only |
 
----
-
-## 🔐 Real-World Authentication & Security System
-
-1. **Cryptographic Password Security:**
-   - Client-side SHA-256 cryptographic hashing with unique per-user salts.
-   - Live visual **Password Complexity Meter** (Weak, Fair, Good, Strong) evaluating uppercase, lowercase, numbers, and special symbols.
-
-2. **Multi-Role Access Control (RBAC):**
-   - **Faculty / Teacher:** Full access to Student Studio, Class Gradebook, CSV export/import, Batch Printing, and Report Card generation.
-   - **Student / Candidate:** Direct view of their own verified report card and academic standing without roster-altering privileges.
-   - **School Administrator:** Complete privileges including Institution & Grading configuration.
-
-3. **6-Digit OTP Security & Email Verification:**
-   - Account registration requires 6-digit numeric OTP verification before activation.
-   - Authentic 6-digit input boxes with auto-advancing focus and expiration timeouts.
-
-4. **Self-Service Forgot Password & Third-Party Email Service:**
-   - Integrates official third-party email providers via **EmailJS REST API** and **Resend API**.
-   - Zero-config **Managed Academic Gateway** with an interactive in-app **Live Delivery Center / Inbox Viewer** modal with unread badges, full HTML responsive email previews, and 1-click OTP auto-fill.
-   - Cryptographically generated 6-digit reset codes with 15-minute expirations and instant password update.
-
-5. **Multi-Tenant Account Data Sandboxing:**
-   - Every account created operates in a completely isolated, private sandbox (`gradeapp_sandbox_usr_<id/email>`).
-   - Zero cross-account data leakage: User A's tasks, subjects, scores, and class rosters are strictly isolated from User B.
-
-6. **Instant One-Click Demo Access:**
-   - 👨‍🏫 **Faculty:** `teacher@apex.edu` / `Password123!` (Prof. Marcus Holloway)
-   - 🎓 **Student:** `student@apex.edu` / `Password123!` (Alexander Chen)
-   - 🏛️ **Admin:** `admin@apex.edu` / `Password123!` (Dr. Evelyn Vance)
+It includes the **Challenge feature**: automated diagnostics that identify a student's **strongest** and **weakest** subjects, their deviation from the personal mean, the points needed to reach the next grade, and a 30-minute-a-day recovery plan that can be turned into a study task in one click.
 
 ---
 
-## 🌟 Real-World Academic & Enterprise Capabilities
+## 🌟 Features
 
-### 1. Classroom Gradebook & Cohort Statistical Analytics
-- **Batch Class Roster:** Manage entire cohorts (*Grade 11 - Advanced STEM*).
-- **Statistical Dashboard:** Live computation of Class Average, Median, Pass Rate %, Top Performers, and Cohort Size.
-- **Grade Distribution Histogram:** Visual bar distribution charting student counts across all grade bands (`A+` down to `F`).
-- **Student Rankings & Percentiles:** Automated class rank calculation (🥇 1st, 🥈 2nd, 🥉 3rd) with percentiles.
-- **Quick Switching:** Switch between students from any screen via the top-bar dropdown.
+### Gradebook & analytics
+- **Classroom roster** with class average, median, pass rate, distinctions, grade-distribution histogram, ranks (🥇🥈🥉) and percentiles.
+- **Four grading scales:** Standard 7-tier (`A+`…`F`), US 4.0 GPA (`A`…`F` with `+/-`), CBSE 10-point CGPA (`A1`…`E`) and UK Honours (`1st`, `2:1`, `2:2`, `3rd`, `Fail`). Configurable passing threshold.
+- **Credit weighting:** the overall percentage is total obtained ÷ total maximum; credits weight the **GPA** (`Σ GPA × credits ÷ Σ credits`).
+- **Challenge diagnostics:** strongest / weakest subject (ties and uniform scores handled), deviation vs. mean, next-grade deficit, one-click *Convert to Study Action Task*.
+- **Study tasks planner** per account with priorities, due dates, overdue flags, filters and search.
 
-### 2. Multi-National & Custom Grading Scales
-- **Standard 7-Tier Scale:** `A+` ($\ge 90\%$) down to `F` ($< 40\%$).
-- **US Standard (4.0 GPA Scale):** `A` (4.0), `A-` (3.7), `B+` (3.3), `B` (3.0), etc.
-- **CBSE / 10-Point CGPA Scale:** `A1` (10.0), `A2` (9.0), `B1` (8.0), etc.
-- **UK Honours System:** First Class (`1st`), Upper Second (`2:1`), Lower Second (`2:2`), Third (`3rd`), and Fail.
-- **Configurable Passing Threshold:** Adjustable cutoff (e.g. 35%, 40%, 50%) in Institution Settings.
+### Report cards
+- Three printable templates: 🏛️ **Ivy Prestige**, 🏢 **Modern Executive**, 🔬 **STEM Apex**; single-card and batch printing with page breaks.
+- Attendance, teacher remarks (three tones), signature lines and a **verification code** (e.g. `REP-2026-2026CS10-3FA9C1`) with a deterministic **QR-style stamp**.
+  > The stamp is a visual hash stamp, **not** an ISO 18004 QR code: phone scanners cannot decode it. The printed verification code is the actual reference.
 
-### 3. Subject Weighting & Credit Hours
-- Toggleable **Credit Hours / Weights** (`⚖️ Weights: ON/OFF`).
-- Computes both unweighted percentages and **Weighted Cumulative GPAs**:
-  $$\text{Weighted GPA} = \frac{\sum (\text{GPA}_i \times \text{Credits}_i)}{\sum \text{Credits}_i}$$
+### Data portability
+- CSV export / import (quoted names, `92/100` or `92` scores, blank cell = not enrolled, invalid cells reported instead of silently becoming 0, spreadsheet formula-injection guard) and JSON backup / restore (Streamlit edition validates and sanitises restored files).
 
-### 4. Professional Designer Report Card Templates
-Choose between 3 distinct layouts:
-1. 🏛️ **Ivy Prestige:** Classic navy and gold borders, Roman typography (`Cinzel`), traditional academic watermark.
-2. 🏢 **Modern Executive:** Clean corporate minimalist layout with sharp borders, perfect for colleges and polytechnics.
-3. 🔬 **STEM Apex:** High-tech indigo gradient design with rounded borders and visual badges.
+### Accounts
+- Demo logins (password `Password123!`): 👨‍🏫 `teacher@apex.edu` · 🎓 `student@apex.edu` · 🏛️ `admin@apex.edu`.
+- Sign-up with a 6-digit e-mail OTP, forgot-password reset, per-account data isolation.
 
-### 5. Authentic Real-World Security & Document Features
-- **Anti-Tamper Dynamic QR Code:** Every report card generates a real-time scannable QR verification stamp and security hash (e.g., `REP-2026-X892`).
-- **HTML5 Digital Signature Pad:** Faculty and Principals can draw their digital signature directly on screen with mouse or touch.
-- **Attendance & Conduct Matrix:** Tracks days present, total working days, and attendance percentages.
-- **Teacher Remarks Generator:** Dynamic comment generator with selectable tone (*Balanced & Constructive*, *Encouraging & Inspiring*, or *Rigorous Academic*).
-- **Print & PDF Perfection:** Single-page `@media print` layout and **Batch Print All Cards** mode with automated page breaks.
+| | Web app | Streamlit edition |
+|---|---|---|
+| Storage | Browser `localStorage` | SQLite (`APEX_DB_PATH`) |
+| Password hashing | Salted SHA-256 (client side) | Salted PBKDF2-HMAC-SHA256, 100k rounds |
+| OTP | Crypto-random, purpose-bound, single use, 5 attempts | Same, plus 15-minute expiry and revocation of older codes |
+| Login lockout | – | 5 wrong passwords → 5-minute lock |
+| Roles | Cosmetic (badge + default tab) | **Enforced**: students cannot open the gradebook or settings; only admins see Institution Settings; only `APEX_SUPERADMINS` see the e-mail gateway |
+| E-mail | Demo inbox, EmailJS or Resend from the browser | Demo inbox, Resend or EmailJS from the server |
 
-### 6. Academic Study Tasks & Sandboxed Action Goals
-- **Personalized Study Planner:** Each student and teacher account manages private study objectives and deadlines in the new **Study Tasks & Goals** panel.
-- **1-Click Challenge Diagnostic Conversion:** Click `⚡ Convert to Study Action Task` inside the Weakest Subject diagnostic card to automatically generate a targeted high-priority revision task for that subject.
-- **Task KPI Metrics & Filters:** Real-time counters for Total, Pending, Completed, and High-Priority tasks with quick filtering and search.
-
-### 7. Data Portability & Auto-Save
-- **Local Persistence:** Instant background auto-save to `localStorage` with a live `✓ Auto-Saved` indicator.
-- **CSV Import & Export:** One-click gradebook CSV export and seamless CSV roster import.
-- **JSON Backup:** Full class database download and restoration.
+> ⚠️ The web app's authentication is a **demo**: everything lives in the visitor's own browser, so it is not a security boundary. Use the Streamlit edition for anything multi-user.
 
 ---
 
-## 🚀 Quick Start
+## 🚀 Quick start
 
-### 1. Launching the Web Application
-Open [index.html](file:///c:/Users/sumat/Documents/Student%20Grade%20Report%20Generator/index.html) in your browser:
+### Web app
 ```powershell
-start index.html
-```
-Or run via a local server:
-```powershell
-npm start
-# Server runs at http://localhost:3000
+start index.html        # or: npm start  ->  http://localhost:3000
 ```
 
-### 2. Running the Python CLI Companion
+### Streamlit edition
 ```powershell
-# Run interactive CLI:
-python grade_generator.py
+python -m venv .venv
+.venv\Scripts\activate            # source .venv/bin/activate on macOS/Linux
+pip install -r requirements.txt
+streamlit run streamlit_app.py    # or: npm run streamlit
+```
+Sign in with one of the demo accounts or create an account. With no e-mail provider configured the app is in **demo mode**: verification codes appear in an in-app *Delivery Center* instead of a real inbox.
 
-# Run classroom cohort demo:
-python grade_generator.py --demo
+### CLI
+```powershell
+python grade_generator.py          # interactive
+python grade_generator.py --demo   # classroom cohort demo
 ```
 
-### 3. Running Unit Tests
+### Tests
 ```powershell
-npm test
+npm test            # web app (15 suites) + CLI — no Python packages needed
+npm run test:app    # Streamlit edition: backend, JS/Python parity, headless UI (needs requirements.txt)
+npm run test:all    # everything
 ```
+`test_app_backend.py` runs the same students through `js/calculator.js` (via `node`) and the Python engine and fails if the scales, percentages, GPA, status or remarks ever drift apart.
 
 ---
 
-## 📁 Directory Structure
+## ☁️ Deploying the Streamlit edition
+
+1. Push the repo, then create an app on [Streamlit Community Cloud](https://share.streamlit.io) with **main file** `streamlit_app.py`.
+2. Add secrets (see [.streamlit/secrets.example.toml](.streamlit/secrets.example.toml)); they are also exposed as environment variables.
+
+| Setting | Purpose |
+|---|---|
+| `APEX_REQUIRE_REAL_EMAIL=1` | **Set this on any public deployment.** Without a configured provider the demo inbox shows OTP codes on screen, which proves nothing about e-mail ownership (anyone could reset anyone's password). With the switch, sign-up and reset need a provider and codes are never displayed or stored. |
+| `RESEND_API_KEY`, `RESEND_FROM_EMAIL` | Real e-mail through [Resend](https://resend.com). Codes sent this way are not retained in the database. |
+| `EMAILJS_SERVICE_ID`, `EMAILJS_TEMPLATE_ID`, `EMAILJS_PUBLIC_KEY` | Real e-mail through EmailJS. |
+| `APEX_DISABLE_DEMO_ACCOUNTS=1` | Remove the three demo logins (their password is public). |
+| `APEX_SUPERADMINS=you@example.com` | Comma-separated accounts allowed to edit the server-wide e-mail gateway page. |
+| `APEX_DB_PATH` | SQLite file location. Streamlit Cloud's default (temp dir) is wiped on redeploy; point it at a persistent volume or use another host if data must survive. |
+
+---
+
+## 📁 Directory structure
 
 ```
-Student Grade Report Generator/
-├── index.html                   # Master Web Application (Studio, Tasks, Gradebook, Report Card, Auth, Guide)
-├── css/
-│   └── style.css                # Enterprise stylesheet (Auth, Tasks, 3 templates, dark mode, print, histogram)
+├── index.html                  # Web app shell
+├── css/style.css               # Web app styles (3 templates, dark mode, print)
 ├── js/
-│   ├── auth.js                  # SHA-256 cryptographic auth, RBAC, 6-digit OTP, password reset
-│   ├── emailService.js          # Third-party email gateways (EmailJS, Resend, Managed) & Live Inbox Center
-│   ├── calculator.js            # Grading scales, weighted GPA, cohort analytics, Challenge diagnostics
-│   ├── validator.js             # Defensive input bounds, string sanitization, and CSV parser
-│   ├── storage.js               # Multi-tenant account sandboxing, tasks CRUD, and CSV utilities
-│   ├── qrcode.js                # Lightweight zero-dependency QR Code SVG generator
-│   └── app.js                   # Application controller, tasks engine, signature pad, and live reactivity
-├── grade_generator.py           # Python CLI companion with ASCII cards & cohort summaries
-├── test_grade_generator.py      # Python unittest suite
-├── test_grade_calculator.js     # JavaScript test suite (11 test suites including sandboxing & auth)
-├── package.json                 # npm scripts (start, test, cli)
-├── LEARNING_GUIDE.md            # Comprehensive educational breakdown & prompt engineering guide
-└── README.md                    # Project documentation (this file)
+│   ├── auth.js                 # Accounts, OTP (purpose-bound, single-use, attempt-limited)
+│   ├── emailService.js         # Demo inbox / EmailJS / Resend dispatch (HTML-escaped templates)
+│   ├── calculator.js           # Grading scales, GPA, Challenge diagnostics, cohort analytics
+│   ├── validator.js            # Input validation + RFC-4180 CSV parser
+│   ├── storage.js              # Per-account sandboxes, tasks, CSV export
+│   ├── qrcode.js               # Deterministic QR-style verification stamp
+│   └── app.js                  # UI controller
+├── streamlit_app.py            # Streamlit UI (auth, studio, gradebook, report cards, tasks, settings)
+├── app_backend.py              # Streamlit engine: SQLite store, auth, e-mail, grading, CSV, HTML cards
+├── grade_generator.py          # CLI
+├── .streamlit/                 # Theme/config + secrets.example.toml
+├── test_grade_calculator.js    # Web app tests (15 suites)
+├── test_grade_generator.py     # CLI tests
+├── test_app_backend.py         # Engine tests incl. JS parity
+├── test_streamlit_app.py       # Headless Streamlit UI tests
+├── requirements.txt            # Streamlit edition dependencies
+└── LEARNING_GUIDE.md           # Educational walkthrough
 ```
+
+## Known limitations
+- The QR-style stamp is decorative (see above); there is no verification server.
+- The Streamlit edition has no digital-signature pad; report cards carry printed signature lines.
+- Demo-mode e-mail (managed inbox) is for evaluation only; see `APEX_REQUIRE_REAL_EMAIL`.
+- Attendance defaults in the web app's report cards to 95/100 when none was entered; the Streamlit edition shows "N/A" instead of inventing one.

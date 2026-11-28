@@ -21,7 +21,7 @@ Prompt Pattern:
 2. In the Gradebook, calculate Class Average, Median, Pass Rate, and render a grade distribution histogram.
 3. Support Weighted GPA calculations where each course has a credit value.
 4. On the official report card, include authentic institutional elements:
-   - Dynamic anti-tamper QR Code verification stamp.
+   - Deterministic verification code with a QR-style visual stamp.
    - HTML5 digital signature pad for teacher and principal.
    - 3 switchable designer certificate templates (Ivy Prestige, Modern Executive, STEM Apex).
 5. Support full CSV import and export so data can move into Excel or Google Sheets."
@@ -84,9 +84,9 @@ Rather than just printing the max and min numbers, the real-world challenge impl
 
 ---
 
-## 5. Security & Verification: Client-Side QR Code Generation
+## 5. Verification Codes & the QR-Style Stamp
 
-To ensure academic certificates cannot be easily forged, this project generates a unique verification hash (e.g., `REP-2026-X892`) and renders a live, scannable QR Code SVG directly in the browser via `js/qrcode.js` without relying on any external network API.
+To ensure academic certificates cannot be easily forged, this project generates a verification code derived from the student's roll number and overall result (e.g., `REP-2026-X892`) and renders a deterministic, hash-derived QR-style SVG stamp in the browser via `js/qrcode.js`, without any external network API. The stamp is a visual aid, not an ISO 18004 QR code, so phone scanners cannot decode it; the printed code is the reference. (Producing a genuinely scannable QR would need a real encoder with Reed-Solomon error correction.)
 
 ---
 
