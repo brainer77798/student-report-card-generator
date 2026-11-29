@@ -15,7 +15,8 @@
 
 document.addEventListener('DOMContentLoaded', () => {
   // 1. Application State & User Sandboxing
-  const initialUser = AuthManager.getCurrentUser() || AuthManager.DEFAULT_ACCOUNTS[0];
+  // Nobody signed in => a guest workspace (never silently the demo teacher)
+  const initialUser = AuthManager.getCurrentUser();
   const initialSandbox = StorageManager.loadUserDataForAccount(initialUser);
 
   const state = {
@@ -248,6 +249,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Initialize Auth State & UI
   initAuthUI();
+  if (!state.currentUser) openAuthModal('auth-sub-signin'); // visitors start at the sign-in dialog; closing it browses as a guest
 
   // Initialize Application Data
   syncStudentDropdown();
@@ -260,14 +262,14 @@ document.addEventListener('DOMContentLoaded', () => {
   // AUTHENTICATION & SECURITY CONTROLLER
   // =========================================================================
   function initAuthUI() {
-    if (!state.currentUser) {
-      // Default to teacher demo if fresh session
-      state.currentUser = AuthManager.DEFAULT_ACCOUNTS[0];
-    }
-    const sandbox = StorageManager.loadUserDataForAccount(state.currentUser);
+    const sandbox = StorageManager.loadUserDataForAccount(state.currentUser); // null user = guest workspace
     state.classData = sandbox.classData;
     state.tasks = sandbox.tasks || [];
-    updateUserProfileDisplay();
+    if (state.currentUser) {
+      updateUserProfileDisplay();
+    } else {
+      showGuestProfile();
+    }
     renderTasksPanel();
 
     // Attach password toggle buttons
@@ -345,6 +347,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     otpBoxes.forEach((box, index) => {
       box.removeAttribute('maxlength'); // a 1-character limit would cut a pasted / autofilled code down to one digit
+      box.setAttribute('aria-label', `Digit ${index + 1} of ${otpBoxes.length}`);
       box.addEventListener('input', (e) => {
         const digits = e.target.value.replace(/[^0-9]/g, '');
         // typing into an already filled box yields e.g. "52": keep only the newly typed character
@@ -367,20 +370,19 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     // Demo Account Instant Sign-Ins
-    demoLoginFaculty?.addEventListener('click', async () => {
-      const res = await AuthManager.signIn('teacher@apex.edu', 'Password123!');
+    // A demo sign-in can legitimately fail (locked after wrong passwords, or its password was reset): say so
+    async function demoSignIn(email) {
+      const res = await AuthManager.signIn(email, 'Password123!', true);
+      if (!res.success) {
+        showAuthAlert(res.error || 'The demo sign-in did not work. Its password may have been changed; use "Forgot Password".', 'danger');
+        return;
+      }
       handleSignInSuccess(res.user);
-    });
+    }
 
-    demoLoginStudent?.addEventListener('click', async () => {
-      const res = await AuthManager.signIn('student@apex.edu', 'Password123!');
-      handleSignInSuccess(res.user);
-    });
-
-    demoLoginAdmin?.addEventListener('click', async () => {
-      const res = await AuthManager.signIn('admin@apex.edu', 'Password123!');
-      handleSignInSuccess(res.user);
-    });
+    demoLoginFaculty?.addEventListener('click', () => demoSignIn('teacher@apex.edu'));
+    demoLoginStudent?.addEventListener('click', () => demoSignIn('student@apex.edu'));
+    demoLoginAdmin?.addEventListener('click', () => demoSignIn('admin@apex.edu'));
 
     // Sign In Form Submit
     signinForm?.addEventListener('submit', async (e) => {
@@ -487,6 +489,9 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         showToast('✓ Email successfully verified! Please sign in.');
         switchAuthSubpanel('auth-sub-signin');
+        const signinEmailField = document.getElementById('signin-email');
+        if (signinEmailField) signinEmailField.value = state.pendingOtpEmail;
+        document.getElementById('signin-password')?.focus();
       } else if (state.pendingAuthAction === 'password_reset') {
         const check = AuthManager.verifyOTP(state.pendingOtpEmail, enteredCode, 'password_reset');
         if (!check.valid) {
@@ -534,6 +539,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
       showToast('✓ Password updated successfully! Please sign in with your new password.');
       switchAuthSubpanel('auth-sub-signin');
+      const signinEmailAfterReset = document.getElementById('signin-email');
+      if (signinEmailAfterReset) signinEmailAfterReset.value = state.pendingOtpEmail;
+      document.getElementById('signin-password')?.focus();
     });
 
     // User Profile Dropdown Toggle
@@ -554,10 +562,13 @@ document.addEventListener('DOMContentLoaded', () => {
     menuChangePassword?.addEventListener('click', () => {
       userDropdownMenu?.classList.remove('active');
       openAuthModal('auth-sub-forgot');
+      const forgotEmailInput = document.getElementById('forgot-email');
+      if (forgotEmailInput && state.currentUser) forgotEmailInput.value = state.currentUser.email;
     });
 
     menuSignOut?.addEventListener('click', () => {
       userDropdownMenu?.classList.remove('active');
+      flushAutoSave(); // keep the last edits of the account that is signing out
       AuthManager.signOut();
       state.currentUser = null;
       state.tasks = [];
@@ -565,12 +576,7 @@ document.addEventListener('DOMContentLoaded', () => {
       state.classData = guestSandbox.classData;
       state.activeStudentIndex = 0;
 
-      if (userAvatar) userAvatar.textContent = 'G';
-      if (userNameDisp) userNameDisp.textContent = 'Guest';
-      if (userRoleBadge) {
-        userRoleBadge.textContent = 'GUEST';
-        userRoleBadge.className = 'user-role-badge role-student';
-      }
+      showGuestProfile();
 
       syncStudentDropdown();
       loadStudentIntoStudio(getCurrentStudent());
@@ -587,13 +593,36 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  function showGuestProfile() {
+    if (userAvatar) userAvatar.textContent = 'G';
+    if (userNameDisp) userNameDisp.textContent = 'Guest';
+    if (userRoleBadge) {
+      userRoleBadge.textContent = 'GUEST';
+      userRoleBadge.className = 'user-role-badge role-student';
+    }
+    if (ddUserName) ddUserName.textContent = 'Guest (not signed in)';
+    if (ddUserEmail) ddUserEmail.textContent = 'Sign in to keep your work in a private account';
+    if (ddUserRole) {
+      ddUserRole.textContent = 'Guest';
+      ddUserRole.className = 'user-role-badge role-student';
+    }
+  }
+
+  // "Prof. Marcus Holloway" -> ["Marcus", "Holloway"]: leading titles are not a name
+  function nameWithoutTitles(fullName) {
+    const titles = /^(dr|prof|professor|mr|mrs|ms|miss|mx|sir|madam|rev)\.?$/i;
+    const parts = String(fullName || '').trim().split(/\s+/).filter(Boolean);
+    while (parts.length > 1 && titles.test(parts[0])) parts.shift();
+    return parts;
+  }
+
   function updateUserProfileDisplay() {
     if (!state.currentUser) return;
     const user = state.currentUser;
 
-    const initials = user.name.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase() || 'U';
+    const initials = nameWithoutTitles(user.name).map(n => n[0]).join('').slice(0, 2).toUpperCase() || 'U';
     if (userAvatar) userAvatar.textContent = initials;
-    if (userNameDisp) userNameDisp.textContent = user.name.split(' ')[0] || user.name;
+    if (userNameDisp) userNameDisp.textContent = nameWithoutTitles(user.name)[0] || user.name;
     if (userRoleBadge) {
       userRoleBadge.textContent = user.role.toUpperCase();
       userRoleBadge.className = `user-role-badge role-${user.role}`;
@@ -619,6 +648,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function handleSignInSuccess(user) {
+    flushAutoSave(); // save pending edits to whoever was active before switching workspace
     state.currentUser = user;
     const sandbox = StorageManager.loadUserDataForAccount(user);
     state.classData = sandbox.classData;
@@ -690,6 +720,9 @@ document.addEventListener('DOMContentLoaded', () => {
     let hintLabel = 'Simulated Security Code: ';
     if (delivery && delivery.delivered) {
       message = `We emailed a 6-digit ${purposeTitle} code to ${email}. Check your inbox and spam folder; it expires in 10 minutes.`;
+      showCode = false;
+    } else if (delivery && delivery.mode === 'throttled') {
+      message = `A code was sent to ${email} a moment ago. Check your inbox and spam folder; you can request a new one when the button below unlocks.`;
       showCode = false;
     } else if (delivery && delivery.mode === 'failed') {
       message = `We could NOT email a code to ${email}. ${delivery.error || ''}`.trim();
@@ -2261,6 +2294,63 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   let autoSaveTimeout = null;
+  // Accessibility: give unlabeled controls an accessible name
+  document.querySelectorAll('.modal-header button').forEach(btn => {
+    if (!btn.getAttribute('aria-label')) btn.setAttribute('aria-label', 'Close dialog');
+  });
+  Object.entries({
+    'csv-file-input': 'Choose a CSV roster file to import',
+    'student-selector-dropdown': 'Select student',
+    'task-search-input': 'Search tasks',
+    'roster-search-input': 'Search students by name or roll number',
+    'template-select-dropdown': 'Report card template',
+    'remarks-tone-dropdown': 'Teacher remarks tone'
+  }).forEach(([id, text]) => {
+    const el = document.getElementById(id);
+    if (el && !el.getAttribute('aria-label')) el.setAttribute('aria-label', text);
+  });
+
+  // Dialogs: focus moves in when one opens and returns to the opener on close; Escape closes the top-most one
+  const dialogOpeners = new WeakMap();
+  document.querySelectorAll('.modal-backdrop').forEach(modal => {
+    new MutationObserver(() => {
+      if (modal.classList.contains('active')) {
+        dialogOpeners.set(modal, document.activeElement);
+        const first = modal.querySelector('input:not([type=hidden]):not([type=checkbox]):not(.otp-box), select') || modal.querySelector('button.btn-primary');
+        setTimeout(() => first && first.focus && first.focus(), 60);
+      } else if (dialogOpeners.has(modal)) {
+        const opener = dialogOpeners.get(modal);
+        dialogOpeners.delete(modal);
+        if (opener && opener.focus && document.contains(opener)) opener.focus();
+      }
+    }).observe(modal, { attributes: true, attributeFilter: ['class'] });
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const open = [...document.querySelectorAll('.modal-backdrop.active')].pop();
+    if (open) open.querySelector('.modal-header button')?.click();
+  });
+
+  function performAutoSave() {
+    const payload = { classData: state.classData, tasks: state.tasks, preferences: { theme: state.theme } };
+    const saved = state.currentUser
+      ? StorageManager.saveUserDataForAccount(state.currentUser, payload)
+      : StorageManager.saveActiveClass(state.classData);
+    if (saveStatusIndicator) {
+      saveStatusIndicator.textContent = saved ? '✓ Auto-Saved' : '⚠ Not saved: browser storage is full or disabled';
+      saveStatusIndicator.style.opacity = '1';
+    }
+  }
+
+  function flushAutoSave() {
+    if (autoSaveTimeout) {
+      clearTimeout(autoSaveTimeout);
+      autoSaveTimeout = null;
+      performAutoSave();
+    }
+  }
+  window.addEventListener('pagehide', flushAutoSave);
+
   function triggerAutoSave() {
     if (saveStatusIndicator) {
       saveStatusIndicator.textContent = 'Saving...';
@@ -2268,19 +2358,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     clearTimeout(autoSaveTimeout);
     autoSaveTimeout = setTimeout(() => {
-      if (state.currentUser) {
-        StorageManager.saveUserDataForAccount(state.currentUser, {
-          classData: state.classData,
-          tasks: state.tasks,
-          preferences: { theme: state.theme }
-        });
-      } else {
-        StorageManager.saveActiveClass(state.classData);
-      }
-      if (saveStatusIndicator) {
-        saveStatusIndicator.textContent = '✓ Auto-Saved';
-        saveStatusIndicator.style.opacity = '1';
-      }
+      autoSaveTimeout = null;
+      performAutoSave();
     }, 400);
   }
 

@@ -44,7 +44,7 @@ class LocalOnly extends ResourceLoader {
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const visible = (el) => el.style.display !== 'none';
 
-async function boot(fetchImpl) {
+async function boot(fetchImpl, preload) {
   const dom = new JSDOM(fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8'), {
     url: ORIGIN,
     runScripts: 'dangerously',
@@ -61,6 +61,7 @@ async function boot(fetchImpl) {
       w.HTMLCanvasElement.prototype.getContext = () => null;
       w.__errors = [];
       w.addEventListener('error', (e) => w.__errors.push(e.message));
+      if (preload) preload(w);
     }
   });
   await new Promise(resolve => (dom.window.document.readyState === 'complete' ? resolve() : dom.window.addEventListener('load', resolve)));
@@ -152,10 +153,18 @@ const okFetch = (calls) => async (url, init) => {
     await signUp(w, 'third.person@gmail.com');
     const resend = d.getElementById('btn-resend-otp');
     assert.ok(resend.disabled, 'resend is on cooldown right after sending');
+    // even if the disabled button is forced, the server-side rule holds: no second email inside the cooldown
     resend.disabled = false;
     resend.click();
     await sleep(300);
-    assert.strictEqual(calls.length, 3, 'sign-up and resend each called EmailJS');
+    assert.strictEqual(calls.length, 2, 'a second code inside the cooldown is refused (no extra email)');
+    assert.match(d.querySelector('.alert-danger')?.textContent || '', /wait \d+ seconds/);
+    // once the cooldown has passed a new code is issued and e-mailed
+    w.eval('AuthManager').configure({ resendCooldownMs: 0 });
+    resend.disabled = false;
+    resend.click();
+    await sleep(300);
+    assert.strictEqual(calls.length, 3, 'sign-up and the allowed resend each called EmailJS');
     assert.deepStrictEqual(w.__errors, [], 'no script errors: ' + w.__errors.join(' | '));
     w.close();
     console.log('✓ Web UI: a really e-mailed code is hidden, verifies, and can be re-sent.');
@@ -204,6 +213,161 @@ const okFetch = (calls) => async (url, init) => {
     assert.match(calls[0].template_params.subject, /reset/i);
     w.close();
     console.log('✓ Web UI: forgot-password sends a real reset email.');
+  }
+
+
+  // ---------------------------------------------------------------- start-up: guests are guests, forms are not pre-filled
+  {
+    const dom = await boot(async () => ({ ok: true, status: 200, text: async () => 'OK' }));
+    const w = dom.window;
+    const d = w.document;
+    assert.ok(d.getElementById('auth-modal').classList.contains('active'), 'a visitor who is not signed in is asked to sign in');
+    assert.strictEqual(d.getElementById('user-name-disp').textContent, 'Guest', 'and is a guest, not the demo teacher');
+    assert.strictEqual(d.getElementById('user-avatar').textContent, 'G');
+    for (const id of ['signin-email', 'signin-password', 'forgot-email']) {
+      assert.strictEqual(d.getElementById(id).value, '', id + ' must not be pre-filled with demo credentials');
+    }
+    // password managers and mobile keyboards get the hints they need
+    const hints = { 'signin-email': 'username', 'signin-password': 'current-password', 'signup-email': 'email', 'signup-password': 'new-password', 'reset-new-password': 'new-password' };
+    for (const [id, expected] of Object.entries(hints)) assert.strictEqual(d.getElementById(id).getAttribute('autocomplete'), expected, id);
+    assert.ok(d.querySelector('link[rel~=icon]'), 'has a favicon');
+    assert.ok([...d.querySelectorAll('.modal-header button')].every(b => b.getAttribute('aria-label')), 'close buttons have names');
+    assert.ok([...d.querySelectorAll('.otp-box')].every(b => /Digit \d of 6/.test(b.getAttribute('aria-label'))));
+    // Escape closes the dialog and the visitor can carry on as a guest
+    d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    assert.ok(!d.getElementById('auth-modal').classList.contains('active'), 'Escape closes the dialog');
+    assert.deepStrictEqual(w.__errors, [], 'no script errors: ' + w.__errors.join(' | '));
+    w.close();
+    console.log('✓ Web UI: guests start at the sign-in dialog, forms carry no demo credentials, Escape closes dialogs.');
+  }
+
+  // ---------------------------------------------------------------- sessions across reloads, per account workspaces
+  {
+    const dom = await boot(okFetch([]));
+    const w = dom.window;
+    const d = w.document;
+    d.getElementById('signin-email').value = 'teacher@apex.edu';
+    d.getElementById('signin-password').value = 'Password123!';
+    d.getElementById('signin-remember').checked = true;
+    fire(w, d.getElementById('signin-form'), 'submit');
+    await sleep(600); // PBKDF2 + workspace load
+    assert.ok(!d.getElementById('auth-modal').classList.contains('active'));
+    assert.match(d.getElementById('user-name-disp').textContent, /Marcus/);
+    const savedStorage = {};
+    for (let i = 0; i < w.localStorage.length; i++) { const k = w.localStorage.key(i); savedStorage[k] = w.localStorage.getItem(k); }
+    const sessionOnly = {};
+    for (let i = 0; i < w.sessionStorage.length; i++) { const k = w.sessionStorage.key(i); sessionOnly[k] = w.sessionStorage.getItem(k); }
+    assert.ok(Object.keys(savedStorage).some(k => k.includes('session')), 'remembered sessions live in localStorage');
+    w.close();
+
+    // "reload": a new page with the same browser storage is still signed in, and opens no dialog
+    const dom2 = await boot(okFetch([]), (w2) => { for (const [k, v] of Object.entries(savedStorage)) w2.localStorage.setItem(k, v); });
+    assert.ok(!dom2.window.document.getElementById('auth-modal').classList.contains('active'));
+    assert.match(dom2.window.document.getElementById('user-name-disp').textContent, /Marcus/);
+    // a session whose account no longer exists is dropped: the visitor is a guest again
+    const users = JSON.parse(savedStorage['gradeapp_auth_users_v2']).filter(u => u.email !== 'teacher@apex.edu');
+    const dom3 = await boot(okFetch([]), (w3) => {
+      for (const [k, v] of Object.entries(savedStorage)) w3.localStorage.setItem(k, v);
+      w3.localStorage.setItem('gradeapp_auth_users_v2', JSON.stringify(users));
+    });
+    assert.strictEqual(dom3.window.document.getElementById('user-name-disp').textContent, 'Guest');
+    assert.ok(dom3.window.document.getElementById('auth-modal').classList.contains('active'));
+    // an expired session is dropped too
+    const expired = JSON.parse(savedStorage['gradeapp_auth_session_v2']);
+    expired.expiresAt = new Date(Date.now() - 1000).toISOString();
+    const dom4 = await boot(okFetch([]), (w4) => {
+      for (const [k, v] of Object.entries(savedStorage)) w4.localStorage.setItem(k, v);
+      w4.localStorage.setItem('gradeapp_auth_session_v2', JSON.stringify(expired));
+    });
+    assert.strictEqual(dom4.window.document.getElementById('user-name-disp').textContent, 'Guest');
+
+    // without "remember this device" nothing outlives the tab
+    const dom5 = await boot(okFetch([]));
+    const d5 = dom5.window.document;
+    d5.getElementById('signin-email').value = 'teacher@apex.edu';
+    d5.getElementById('signin-password').value = 'Password123!';
+    d5.getElementById('signin-remember').checked = false;
+    fire(dom5.window, d5.getElementById('signin-form'), 'submit');
+    await sleep(600);
+    assert.match(d5.getElementById('user-name-disp').textContent, /Marcus/);
+    assert.ok(![...Array(dom5.window.localStorage.length).keys()].some(i => dom5.window.localStorage.key(i).includes('auth_session')), 'a temporary session is not written to localStorage');
+    for (const dd of [dom2, dom3, dom4, dom5]) dd.window.close();
+    console.log('✓ Web UI: sessions survive reloads, expire, and disappear when the account is gone.');
+  }
+
+  // ---------------------------------------------------------------- wrong passwords lock the account; the dialog says so
+  {
+    const dom = await boot(okFetch([]));
+    const w = dom.window;
+    const d = w.document;
+    for (let i = 0; i < 5; i++) {
+      d.getElementById('signin-email').value = 'student@apex.edu';
+      d.getElementById('signin-password').value = 'wrong-password-' + i;
+      fire(w, d.getElementById('signin-form'), 'submit');
+      await sleep(350);
+    }
+    const alertText = d.querySelector('.alert-danger')?.textContent || '';
+    assert.match(alertText, /locked|Too many/i);
+    d.getElementById('signin-password').value = 'Password123!';
+    fire(w, d.getElementById('signin-form'), 'submit');
+    await sleep(350);
+    assert.strictEqual(d.getElementById('user-name-disp').textContent, 'Guest', 'the correct password is refused while locked');
+    // the one-click demo button reports the lock instead of throwing
+    d.getElementById('demo-login-student').click();
+    await sleep(350);
+    assert.match(d.querySelector('.alert-danger')?.textContent || '', /locked|Too many/i);
+    assert.strictEqual(d.getElementById('user-name-disp').textContent, 'Guest');
+    assert.deepStrictEqual(w.__errors, [], 'no script errors: ' + w.__errors.join(' | '));
+    w.close();
+    console.log('✓ Web UI: repeated wrong passwords lock the account.');
+  }
+
+  // ---------------------------------------------------------------- an old build's workspace is migrated, a look-alike's is not
+  {
+    const legacyPayload = (email, name) => JSON.stringify({ userId: 'x', email, role: 'faculty', classData: { id: 'c', name, schoolName: 'S', term: 'T', students: [{ id: 's', name: 'Pat', rollNo: '1', className: 'A', subjects: [{ id: 1, name: 'Math', obtained: 50, max: 100, credits: 1 }] }] }, tasks: [], preferences: {}, updatedAt: '' });
+    const dom = await boot(okFetch([]), (w0) => {
+      w0.localStorage.setItem('gradeapp_sandbox_usr_teacher_apex_edu', legacyPayload('teacher@apex.edu', 'Legacy teacher class'));
+      w0.localStorage.setItem('gradeapp_sandbox_usr_student_apex_edu', legacyPayload('someone.else@x.edu', 'Belongs to someone else'));
+    });
+    const w = dom.window;
+    const d = w.document;
+    for (const [email, expected] of [['teacher@apex.edu', 'Legacy teacher class'], ['student@apex.edu', null]]) {
+      d.getElementById('signin-email').value = email;
+      d.getElementById('signin-password').value = 'Password123!';
+      fire(w, d.getElementById('signin-form'), 'submit');
+      await sleep(700);
+      const stored = [...Array(w.localStorage.length).keys()].map(i => w.localStorage.key(i));
+      if (expected) {
+        const adoptedKey = 'gradeapp_sandbox_usr_v2_' + Buffer.from('teacher@apex.edu').toString('hex');
+        assert.ok(stored.includes(adoptedKey), 'saved under the new collision-free key');
+        assert.ok(!stored.includes('gradeapp_sandbox_usr_teacher_apex_edu'), 'legacy copy removed after adoption');
+        assert.strictEqual(JSON.parse(w.localStorage.getItem(adoptedKey)).classData.name, 'Legacy teacher class');
+      } else {
+        assert.ok(stored.includes('gradeapp_sandbox_usr_student_apex_edu'), 'a legacy workspace owned by another address is left alone');
+        const ownKey = 'gradeapp_sandbox_usr_v2_' + Buffer.from('student@apex.edu').toString('hex');
+        const own = JSON.parse(w.localStorage.getItem(ownKey));
+        assert.strictEqual(own.email, 'student@apex.edu');
+        assert.notStrictEqual(own.classData.name, 'Belongs to someone else');
+      }
+      d.getElementById('menu-sign-out').click();
+      await sleep(200);
+    }
+    w.close();
+    console.log('✓ Web UI: old workspaces migrate only to their real owner.');
+  }
+
+  // ---------------------------------------------------------------- a failed save is never reported as saved
+  {
+    const dom = await boot(okFetch([]));
+    const w = dom.window;
+    const d = w.document;
+    d.getElementById('auth-modal').classList.remove('active');
+    w.Storage.prototype.setItem = () => { const e = new Error('quota'); e.name = 'QuotaExceededError'; throw e; };
+    d.getElementById('add-subject-btn').click();
+    await sleep(700);
+    assert.match(d.getElementById('save-status-indicator').textContent, /Not saved/);
+    w.close();
+    console.log('✓ Web UI: a full or disabled browser storage is reported, not hidden.');
   }
 
   console.log('\nWeb UI checks passed.');

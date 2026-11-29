@@ -269,6 +269,7 @@ const AuthManager = require('./js/auth.js');
 
   // Test 16: verification e-mail delivery is real, honest and covers sign-up (regression: sign-up never sent anything)
   const EmailService16 = require('./js/emailService.js');
+  AuthManager.configure({ resendCooldownMs: 0 });
   const realFetch = global.fetch;
   const calls = [];
   const mockFetch = (handler) => { global.fetch = async (url, init) => { calls.push({ url, body: JSON.parse(init.body) }); return handler(); }; };
@@ -374,5 +375,131 @@ const AuthManager = require('./js/auth.js');
   }
   console.log('✓ Verification e-mail delivery (live / demo / failed), sign-up dispatch & resend passed.');
 
-  console.log('\nAll 16 Enterprise test suites passed with 100% success!');
+  // Test 17: account security (hashing, password policy, lockout, sessions, squatting, throttling)
+  AuthManager.configure({ resendCooldownMs: 0 });
+  const policyCases = [['short1A', false], ['abcdefgh', false], ['ABCDEFGH', false], ['abcdefg1', true], ['Abcdefgh', true], ['abcdefg!', true], ['A1'.repeat(70), false]];
+  for (const [pw, ok] of policyCases) {
+    assert.strictEqual(AuthManager.validatePassword(pw) === null, ok, `password policy for ${pw.slice(0, 12)}`);
+  }
+  assert.strictEqual((await AuthManager.signUp({ name: 'Weak Wendy', email: 'wendy@school.edu', password: 'abcdefgh', role: 'student' })).success, false);
+
+  // new accounts use PBKDF2; the legacy demo accounts are verified once, then upgraded in place
+  const secUser = await AuthManager.signUp({ name: 'Sec Sam', email: 'sam@school.edu', password: 'GoodPassw0rd!', role: 'faculty' });
+  assert.strictEqual(secUser.success, true);
+  const samRecord = AuthManager.getUsers().find(u => u.email === 'sam@school.edu');
+  assert.strictEqual(samRecord.hashAlgo, 'pbkdf2-sha256');
+  assert.strictEqual(samRecord.passwordHash.length, 64);
+  assert.notStrictEqual(samRecord.passwordHash, await AuthManager.hashPassword('GoodPassw0rd!', samRecord.salt), 'not the old single SHA-256');
+  assert.ok(samRecord.id.startsWith('usr_') && samRecord.id.length > 12, 'random user ids');
+  assert.strictEqual(AuthManager.getUsers().find(u => u.email === 'admin@apex.edu').hashAlgo, undefined);
+  assert.strictEqual((await AuthManager.signIn('admin@apex.edu', 'Password123!')).success, true);
+  const upgraded = AuthManager.getUsers().find(u => u.email === 'admin@apex.edu');
+  assert.strictEqual(upgraded.hashAlgo, 'pbkdf2-sha256');
+  assert.strictEqual((await AuthManager.signIn('admin@apex.edu', 'Password123!')).success, true, 'upgraded record still signs in');
+  assert.strictEqual((await AuthManager.signIn('admin@apex.edu', 'Password123?')).success, false);
+
+  // validation of sign-up input
+  assert.strictEqual((await AuthManager.signUp({ name: 'X', email: 'x1@school.edu', password: 'GoodPassw0rd!' })).success, false);
+  assert.strictEqual((await AuthManager.signUp({ name: 'N'.repeat(121), email: 'x2@school.edu', password: 'GoodPassw0rd!' })).success, false);
+  assert.strictEqual((await AuthManager.signUp({ name: 'Role Rex', email: 'x3@school.edu', password: 'GoodPassw0rd!', role: 'superuser' })).success, false);
+  assert.strictEqual((await AuthManager.signUp({ name: 'Mail Max', email: 'a'.repeat(250) + '@x.co', password: 'GoodPassw0rd!' })).success, false);
+
+  // lockout after repeated wrong passwords, cleared by a reset
+  await AuthManager.confirmEmailVerification('sam@school.edu', secUser.otpCode);
+  for (let i = 1; i <= 4; i++) {
+    const wrong = await AuthManager.signIn('sam@school.edu', 'nope-nope-' + i);
+    assert.strictEqual(wrong.success, false);
+    assert.ok(!wrong.locked);
+  }
+  const lockedNow = await AuthManager.signIn('sam@school.edu', 'nope-nope-5');
+  assert.strictEqual(lockedNow.locked, true);
+  const stillLocked = await AuthManager.signIn('sam@school.edu', 'GoodPassw0rd!');
+  assert.strictEqual(stillLocked.success, false, 'the right password is refused while locked');
+  assert.strictEqual(stillLocked.locked, true);
+  const reset = await AuthManager.requestPasswordReset('sam@school.edu');
+  assert.strictEqual((await AuthManager.resetPassword('sam@school.edu', reset.otpCode, 'abcdefgh')).success, false, 'reset obeys the password policy');
+  assert.strictEqual((await AuthManager.resetPassword('sam@school.edu', reset.otpCode, 'Brand-New-Pass1')).success, true);
+  assert.strictEqual((await AuthManager.signIn('sam@school.edu', 'Brand-New-Pass1')).success, true, 'a reset lifts the lock');
+
+  // sessions: remembered vs this-tab-only, expiry, sign-out, renamed/removed accounts
+  assert.strictEqual(AuthManager.getCurrentUser().email, 'sam@school.edu');
+  assert.ok(Date.parse(AuthManager.getCurrentUser().expiresAt) - Date.now() > 29 * 24 * 3600 * 1000, 'remembered sessions last about 30 days');
+  AuthManager.signOut();
+  assert.strictEqual(AuthManager.getCurrentUser(), null);
+  const tabOnly = await AuthManager.signIn('sam@school.edu', 'Brand-New-Pass1', false);
+  assert.strictEqual(tabOnly.success, true);
+  assert.ok(Date.parse(tabOnly.user.expiresAt) - Date.now() <= 12 * 3600 * 1000 + 1000, 'temporary sessions last at most 12 hours');
+  assert.strictEqual(AuthManager.getCurrentUser().remember, false);
+  const realNow = Date.now;
+  Date.now = () => realNow() + 13 * 3600 * 1000;
+  assert.strictEqual(AuthManager.getCurrentUser(), null, 'an expired temporary session is gone');
+  Date.now = realNow;
+  assert.strictEqual(AuthManager.getCurrentUser(), null, 'and it stays gone');
+  await AuthManager.signIn('sam@school.edu', 'Brand-New-Pass1', true);
+  Date.now = () => realNow() + 31 * 24 * 3600 * 1000;
+  assert.strictEqual(AuthManager.getCurrentUser(), null, 'a remembered session still expires');
+  Date.now = realNow;
+  const reSign = await AuthManager.signIn('sam@school.edu', 'Brand-New-Pass1', true);
+  assert.strictEqual(reSign.success, true);
+  const resetForSession = await AuthManager.requestPasswordReset('sam@school.edu');
+  await AuthManager.resetPassword('sam@school.edu', resetForSession.otpCode, 'Another-Pass-77');
+  assert.strictEqual(AuthManager.getCurrentUser(), null, 'resetting the password ends the open session');
+
+  // an unverified address cannot be squatted: a second sign-up replaces it, and only its inbox owner can verify
+  const squat = await AuthManager.signUp({ name: 'Squatter', email: 'victim@school.edu', password: 'Squatt3r-Pass!', role: 'admin' });
+  const owner = await AuthManager.signUp({ name: 'Real Owner', email: 'victim@school.edu', password: 'Owner-Pass-123', role: 'student' });
+  assert.strictEqual(owner.success, true);
+  assert.strictEqual(AuthManager.getUsers().filter(u => u.email === 'victim@school.edu').length, 1);
+  assert.strictEqual(AuthManager.getUsers().find(u => u.email === 'victim@school.edu').name, 'Real Owner');
+  if (squat.otpCode !== owner.otpCode) assert.strictEqual(AuthManager.confirmEmailVerification('victim@school.edu', squat.otpCode).success, false);
+  assert.strictEqual(AuthManager.confirmEmailVerification('victim@school.edu', owner.otpCode).success, true);
+  assert.strictEqual((await AuthManager.signUp({ name: 'Late Squatter', email: 'victim@school.edu', password: 'Squatt3r-Pass!' })).success, false, 'a verified address is taken');
+  assert.strictEqual((await AuthManager.signIn('victim@school.edu', 'Squatt3r-Pass!')).success, false);
+
+  // code spam is throttled (each code can be a real email); a legitimate retry works after the cooldown
+  AuthManager.configure({ resendCooldownMs: 60 * 1000 });
+  try {
+    const fresh = await AuthManager.signUp({ name: 'Throttle Tia', email: 'tia@school.edu', password: 'GoodPassw0rd!', role: 'faculty' });
+    const early = await AuthManager.resendCode('tia@school.edu', 'email_verification');
+    assert.strictEqual(early.success, false);
+    assert.strictEqual(early.throttled, true);
+    assert.match(early.error, /wait \d+ seconds/);
+    const pending = await AuthManager.signIn('tia@school.edu', 'GoodPassw0rd!');
+    assert.strictEqual(pending.requiresVerification, true);
+    assert.strictEqual(pending.throttled, true);
+    assert.strictEqual(pending.otpCode, null, 'a throttled response never repeats the code');
+    assert.strictEqual(AuthManager.verifyOTP('tia@school.edu', fresh.otpCode, 'email_verification').valid, true, 'the original code still works');
+    await AuthManager.confirmEmailVerification('tia@school.edu', fresh.otpCode);
+    const firstReset = await AuthManager.requestPasswordReset('tia@school.edu');
+    assert.strictEqual(firstReset.success, true);
+    const secondReset = await AuthManager.requestPasswordReset('tia@school.edu');
+    assert.strictEqual(secondReset.success, false);
+    assert.strictEqual(secondReset.throttled, true);
+    const afterCooldown = realNow() + 61 * 1000;
+    Date.now = () => afterCooldown;
+    assert.strictEqual((await AuthManager.requestPasswordReset('tia@school.edu')).success, true, 'allowed again after the cooldown');
+  } finally {
+    Date.now = realNow;
+    AuthManager.configure({ resendCooldownMs: 30 * 1000 });
+  }
+  console.log('✓ Account security: PBKDF2, password policy, lockout, sessions, squatting & code throttling passed.');
+
+  // Test 18: workspace isolation (collision-free keys, owner check)
+  const collidingEmails = ['john.doe@school.edu', 'john_doe@school.edu', 'john-doe@school.edu', 'JOHN.DOE@school.edu'];
+  const keys = collidingEmails.map(e => StorageManager.getUserSandboxKey(e));
+  assert.strictEqual(new Set(keys.slice(0, 3)).size, 3, 'addresses that only differ by . _ - get different keys');
+  assert.strictEqual(keys[0], keys[3], 'e-mail case does not matter');
+  assert.strictEqual(StorageManager.getUserSandboxKey(null), 'gradeapp_sandbox_guest');
+  const dot = { id: 'u1', email: 'john.doe@school.edu', name: 'John Dot', role: 'faculty' };
+  const underscore = { id: 'u2', email: 'john_doe@school.edu', name: 'John Under', role: 'faculty' };
+  const dotBox = StorageManager.loadUserDataForAccount(dot);
+  dotBox.classData.name = 'Dot private class';
+  assert.strictEqual(StorageManager.saveUserDataForAccount(dot, dotBox), true);
+  const underBox = StorageManager.loadUserDataForAccount(underscore);
+  assert.notStrictEqual(underBox.classData.name, 'Dot private class', 'a look-alike address must not read another account');
+  assert.strictEqual(underBox.email, 'john_doe@school.edu');
+  assert.strictEqual(StorageManager.loadUserDataForAccount(dot).classData.name, 'Dot private class');
+  console.log('✓ Workspace isolation: look-alike e-mail addresses no longer share data.');
+
+  console.log('\nAll 18 Enterprise test suites passed with 100% success!');
 })();

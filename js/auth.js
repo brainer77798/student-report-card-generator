@@ -18,8 +18,46 @@ const AuthManager = (() => {
   const STORAGE_SESSION_KEY = 'gradeapp_auth_session_v2';
   const STORAGE_OTP_KEY = 'gradeapp_auth_otps_v2';
 
+  const MAX_LOGIN_ATTEMPTS = 5;              // wrong passwords before a temporary lock
+  const LOGIN_LOCK_MS = 5 * 60 * 1000;
+  const SESSION_REMEMBER_MS = 30 * 24 * 60 * 60 * 1000;  // "remember me": 30 days
+  const SESSION_TEMPORARY_MS = 12 * 60 * 60 * 1000;      // otherwise: this tab only, 12 h at most
+  const PBKDF2_ITERATIONS = 100000;
+  const HASH_ALGO = 'pbkdf2-sha256';
+  const ALLOWED_ROLES = ['student', 'faculty', 'admin'];
+  const settings = { resendCooldownMs: 30 * 1000 };
+
+  /**
+   * Test hook: configure({ resendCooldownMs }) changes how soon a new code may be requested.
+   */
+  function configure(options = {}) {
+    if (typeof options.resendCooldownMs === 'number') settings.resendCooldownMs = Math.max(0, options.resendCooldownMs);
+  }
+
   // Safe Cross-Environment Storage Adapter
   const memoryStore = {};
+  const tabMemory = {};
+  // Per-tab storage for sessions created without "remember me" (sessionStorage in a browser)
+  const tabStorage = {
+    getItem: (key) => {
+      if (typeof sessionStorage !== 'undefined') {
+        try { return sessionStorage.getItem(key); } catch (e) {}
+      }
+      return tabMemory[key] || null;
+    },
+    setItem: (key, val) => {
+      if (typeof sessionStorage !== 'undefined') {
+        try { sessionStorage.setItem(key, val); return; } catch (e) {}
+      }
+      tabMemory[key] = String(val);
+    },
+    removeItem: (key) => {
+      if (typeof sessionStorage !== 'undefined') {
+        try { sessionStorage.removeItem(key); } catch (e) {}
+      }
+      delete tabMemory[key];
+    }
+  };
   const storage = {
     getItem: (key) => {
       if (typeof localStorage !== 'undefined') {
@@ -130,6 +168,54 @@ const AuthManager = (() => {
     return 'salt_' + randomBytesHex(8);
   }
 
+  function toHex(bytes) {
+    return Array.from(new Uint8Array(bytes)).map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  /**
+   * Slow, salted password hash (PBKDF2-HMAC-SHA256, 100k iterations). The old single SHA-256 pass is kept
+   * only to verify legacy records, which are upgraded the next time their owner signs in.
+   */
+  async function derivePasswordHash(password, salt) {
+    if (typeof crypto !== 'undefined' && crypto.subtle) {
+      const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+      const bits = await crypto.subtle.deriveBits(
+        { name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode(salt), iterations: PBKDF2_ITERATIONS },
+        key,
+        256
+      );
+      return toHex(bits);
+    }
+    return require('crypto').pbkdf2Sync(password, salt, PBKDF2_ITERATIONS, 32, 'sha256').toString('hex');
+  }
+
+  function constantTimeEqual(a, b) {
+    if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+    return diff === 0;
+  }
+
+  async function verifyPassword(user, password) {
+    if (user.hashAlgo === HASH_ALGO) {
+      return constantTimeEqual(await derivePasswordHash(password, user.salt), user.passwordHash);
+    }
+    return constantTimeEqual(await hashPassword(password, user.salt), user.passwordHash); // legacy record
+  }
+
+  /**
+   * Same rule as the Streamlit edition: 8-128 characters and at least one of mixed case, a digit or a symbol.
+   * Returns an error message, or null when the password is acceptable.
+   */
+  function validatePassword(password) {
+    const pw = typeof password === 'string' ? password : '';
+    if (pw.length < 8) return 'Password must be at least 8 characters long.';
+    if (pw.length > 128) return 'Password must be at most 128 characters long.';
+    const variety = [/[A-Z]/.test(pw) && /[a-z]/.test(pw), /[0-9]/.test(pw), /[^A-Za-z0-9]/.test(pw)].filter(Boolean).length;
+    if (variety < 1) return 'Please mix upper- and lower-case letters, numbers or symbols (for example "Summer2026!").';
+    return null;
+  }
+
   function getUsers() {
     try {
       const saved = storage.getItem(STORAGE_USERS_KEY);
@@ -199,18 +285,58 @@ const AuthManager = (() => {
       return { success: false, error: 'Please enter both your email address and password.' };
     }
 
+    if (cleanEmail.length > 254 || password.length > 1024) {
+      return { success: false, error: 'That email address or password is too long.' };
+    }
+
     const users = getUsers();
     const user = users.find(u => u.email.toLowerCase() === cleanEmail);
     if (!user) {
       return { success: false, error: 'No account found with this email address. Please check spelling or create an account.' };
     }
 
-    const hashed = await hashPassword(password, user.salt);
-    if (hashed !== user.passwordHash) {
-      return { success: false, error: 'Incorrect password. Please try again or use "Forgot Password".' };
+    const now = Date.now();
+    if (user.lockedUntil && now < user.lockedUntil) {
+      const minutes = Math.ceil((user.lockedUntil - now) / 60000);
+      return { success: false, locked: true, error: `Too many failed attempts. Try again in about ${minutes} minute${minutes === 1 ? '' : 's'}, or use "Forgot Password".` };
     }
 
+    if (!(await verifyPassword(user, password))) {
+      user.failedAttempts = (user.failedAttempts || 0) + 1;
+      if (user.failedAttempts >= MAX_LOGIN_ATTEMPTS) {
+        user.failedAttempts = 0;
+        user.lockedUntil = now + LOGIN_LOCK_MS;
+        saveUsers(users);
+        return { success: false, locked: true, error: `Too many failed attempts. This account is locked for ${LOGIN_LOCK_MS / 60000} minutes. You can also use "Forgot Password".` };
+      }
+      saveUsers(users);
+      const left = MAX_LOGIN_ATTEMPTS - user.failedAttempts;
+      return { success: false, error: `Incorrect password (${left} attempt${left === 1 ? '' : 's'} left before a temporary lock). You can also use "Forgot Password".` };
+    }
+
+    // correct password: clear the failure counter and upgrade a legacy SHA-256 record to PBKDF2
+    user.failedAttempts = 0;
+    user.lockedUntil = null;
+    if (user.hashAlgo !== HASH_ALGO) {
+      user.salt = generateSalt();
+      user.passwordHash = await derivePasswordHash(password, user.salt);
+      user.hashAlgo = HASH_ALGO;
+    }
+    saveUsers(users);
+
     if (!user.isVerified) {
+      const recent = recentOTP(user.email, 'email_verification');
+      if (recent) {
+        return {
+          success: false,
+          requiresVerification: true,
+          throttled: true,
+          email: user.email,
+          otpCode: null,
+          delivery: { success: true, delivered: false, mode: 'throttled' },
+          error: 'A verification code was sent a moment ago. Check your inbox (and spam folder), or request a new one shortly.'
+        };
+      }
       const otp = issueOTP(user.email, 'email_verification');
       const delivery = await dispatchOTP({ purpose: 'email_verification', user, email: user.email, code: otp.code });
       return {
@@ -223,62 +349,95 @@ const AuthManager = (() => {
       };
     }
 
-    const session = {
-      userId: user.id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      roleLabel: user.roleLabel || (user.role === 'faculty' ? 'Faculty / Teacher' : user.role === 'admin' ? 'Administrator' : 'Student'),
-      institution: user.institution || 'Apex International Academy',
-      rollNo: user.rollNo || null,
+    const lifetime = rememberMe ? SESSION_REMEMBER_MS : SESSION_TEMPORARY_MS;
+    const session = buildSession(user, {
       signedInAt: new Date().toISOString(),
+      expiresAt: new Date(now + lifetime).toISOString(),
+      remember: !!rememberMe,
       token: 'tok_' + randomBytesHex(16)
-    };
-
+    });
+    const target = rememberMe ? storage : tabStorage;
+    const other = rememberMe ? tabStorage : storage;
     try {
-      storage.setItem(STORAGE_SESSION_KEY, JSON.stringify(session));
+      other.removeItem(STORAGE_SESSION_KEY);
+      target.setItem(STORAGE_SESSION_KEY, JSON.stringify(session));
     } catch (e) {}
 
     return { success: true, user: session };
   }
 
+  /**
+   * Session object built from the live user record, so a renamed or demoted account is reflected immediately.
+   */
+  function buildSession(user, base) {
+    return {
+      userId: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      roleLabel: user.roleLabel || (user.role === 'faculty' ? 'Faculty / Teacher' : user.role === 'admin' ? 'School Administrator' : 'Student Candidate'),
+      institution: user.institution || 'Apex International Academy',
+      rollNo: user.rollNo || null,
+      signedInAt: base.signedInAt,
+      expiresAt: base.expiresAt,
+      remember: !!base.remember,
+      token: base.token
+    };
+  }
+
   async function signUp(userData) {
     const { name, email, password, role = 'faculty', institution, rollNo } = userData;
 
-    if (!name || name.trim().length < 2) {
+    const cleanName = (name || '').trim();
+    if (cleanName.length < 2) {
       return { success: false, error: 'Full Name must be at least 2 characters.' };
     }
+    if (cleanName.length > 120) {
+      return { success: false, error: 'Full Name must be at most 120 characters.' };
+    }
     const cleanEmail = (email || '').trim().toLowerCase();
-    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    if (!cleanEmail || cleanEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       return { success: false, error: 'Please enter a valid email address.' };
     }
-    if (!password || password.length < 8) {
-      return { success: false, error: 'Password must be at least 8 characters in length.' };
+    const passwordProblem = validatePassword(password);
+    if (passwordProblem) {
+      return { success: false, error: passwordProblem };
     }
+    if (!ALLOWED_ROLES.includes(role)) {
+      return { success: false, error: 'Please choose a valid account type.' };
+    }
+    const cleanInstitution = ((institution || '').trim() || 'Apex International Academy').slice(0, 120);
+    const cleanRoll = (rollNo || '').trim().slice(0, 40);
 
     const users = getUsers();
-    if (users.some(u => u.email.toLowerCase() === cleanEmail)) {
+    const existingIndex = users.findIndex(u => u.email.toLowerCase() === cleanEmail);
+    if (existingIndex !== -1 && users[existingIndex].isVerified) {
       return { success: false, error: 'An account with this email address already exists. Please sign in.' };
     }
+    // An address that was registered but never verified is not "taken": whoever can read that inbox wins.
+    // (Otherwise anyone could squat on somebody else's email address.)
 
     const salt = generateSalt();
-    const passwordHash = await hashPassword(password, salt);
+    const passwordHash = await derivePasswordHash(password, salt);
 
     const newUser = {
-      id: 'usr_' + Date.now(),
-      name: name.trim(),
+      id: 'usr_' + randomBytesHex(8),
+      name: cleanName,
       email: cleanEmail,
-      role: role || 'faculty',
+      role,
       roleLabel: role === 'admin' ? 'School Administrator' : role === 'student' ? 'Student Candidate' : 'Faculty / Teacher',
-      institution: (institution || 'Apex International Academy').trim(),
-      rollNo: role === 'student' ? (rollNo || `2026-${secureRandomInt(100, 1000)}`).trim() : null,
+      institution: cleanInstitution,
+      rollNo: role === 'student' ? (cleanRoll || `2026-${secureRandomInt(100, 1000)}`) : null,
       salt,
       passwordHash,
+      hashAlgo: HASH_ALGO,
+      failedAttempts: 0,
+      lockedUntil: null,
       isVerified: false,
       createdAt: new Date().toISOString()
     };
 
-    users.push(newUser);
+    if (existingIndex !== -1) users[existingIndex] = newUser; else users.push(newUser);
     saveUsers(users);
 
     const otp = issueOTP(cleanEmail, 'email_verification');
@@ -306,13 +465,31 @@ const AuthManager = (() => {
       otps = {};
     }
 
-    otps[email.toLowerCase()] = { code, purpose, expiresAt, attempts: 0 };
+    otps[email.toLowerCase()] = { code, purpose, expiresAt, issuedAt: Date.now(), attempts: 0 };
     storage.setItem(STORAGE_OTP_KEY, JSON.stringify(otps));
 
     return { code, expiresAt };
   }
 
   const MAX_OTP_ATTEMPTS = 5;
+
+  /**
+   * The unexpired code of this purpose that was issued within the resend cooldown, if any.
+   * Used to stop code spam (every code can be a real email) without blocking legitimate retries.
+   */
+  function recentOTP(email, purpose) {
+    if (settings.resendCooldownMs <= 0) return null;
+    try {
+      const saved = storage.getItem(STORAGE_OTP_KEY);
+      const entry = saved ? JSON.parse(saved)[String(email).toLowerCase()] : null;
+      if (entry && entry.purpose === purpose && Date.now() < entry.expiresAt && Date.now() - (entry.issuedAt || 0) < settings.resendCooldownMs) return entry;
+    } catch (e) {}
+    return null;
+  }
+
+  function cooldownSeconds(entry) {
+    return Math.max(1, Math.ceil((settings.resendCooldownMs - (Date.now() - (entry.issuedAt || 0))) / 1000));
+  }
 
   function clearOTP(email) {
     try {
@@ -388,6 +565,11 @@ const AuthManager = (() => {
       return { success: false, error: 'No account exists with this email address. Please check spelling.' };
     }
 
+    const recent = recentOTP(cleanEmail, 'password_reset');
+    if (recent) {
+      return { success: false, throttled: true, error: `A reset code was sent a moment ago. Check your inbox, or wait ${cooldownSeconds(recent)} seconds to request another.` };
+    }
+
     // Generate 6-digit cryptographic security code
     const otp = issueOTP(cleanEmail, 'password_reset');
 
@@ -416,6 +598,10 @@ const AuthManager = (() => {
       return { success: false, error: 'This account is already verified. Please sign in.' };
     }
     const safePurpose = purpose === 'password_reset' ? 'password_reset' : 'email_verification';
+    const recent = recentOTP(cleanEmail, safePurpose);
+    if (recent) {
+      return { success: false, throttled: true, error: `Please wait ${cooldownSeconds(recent)} seconds before requesting another code.` };
+    }
     const otp = issueOTP(cleanEmail, safePurpose);
     const delivery = await dispatchOTP({ purpose: safePurpose, user, email: cleanEmail, code: otp.code });
     return { success: true, email: cleanEmail, otpCode: otp.code, delivery };
@@ -425,8 +611,9 @@ const AuthManager = (() => {
     const result = verifyOTP(email, inputCode, 'password_reset');
     if (!result.valid) return { success: false, error: result.error };
 
-    if (!newPassword || newPassword.length < 8) {
-      return { success: false, error: 'New password must be at least 8 characters long.' };
+    const passwordProblem = validatePassword(newPassword);
+    if (passwordProblem) {
+      return { success: false, error: passwordProblem.replace('Password', 'New password') };
     }
 
     const users = getUsers();
@@ -434,9 +621,14 @@ const AuthManager = (() => {
     if (!user) return { success: false, error: 'Account not found.' };
 
     user.salt = generateSalt();
-    user.passwordHash = await hashPassword(newPassword, user.salt);
+    user.passwordHash = await derivePasswordHash(newPassword, user.salt);
+    user.hashAlgo = HASH_ALGO;
+    user.failedAttempts = 0;
+    user.lockedUntil = null;
     user.isVerified = true;
     saveUsers(users);
+    const current = getCurrentUser();
+    if (current && current.email.toLowerCase() === user.email.toLowerCase()) signOut(); // old sessions end with the old password
 
     try {
       const saved = storage.getItem(STORAGE_OTP_KEY);
@@ -450,23 +642,34 @@ const AuthManager = (() => {
     return { success: true, message: 'Password has been successfully updated! You can now log in.' };
   }
 
+  /**
+   * The signed-in user, or null. A stored session is only honoured while it has not expired AND its account
+   * still exists, is verified and is the same account (a deleted or re-registered user is signed out).
+   */
   function getCurrentUser() {
-    try {
-      const sessionStr = storage.getItem(STORAGE_SESSION_KEY);
-      if (sessionStr) {
-        return JSON.parse(sessionStr);
+    for (const store of [tabStorage, storage]) {
+      let session = null;
+      try {
+        const raw = store.getItem(STORAGE_SESSION_KEY);
+        session = raw ? JSON.parse(raw) : null;
+      } catch (e) {
+        session = null;
       }
-    } catch (e) {}
+      if (!session) continue;
+      const alive = session.email && Date.parse(session.expiresAt) > Date.now();
+      const user = alive ? getUsers().find(u => u.email.toLowerCase() === String(session.email).toLowerCase()) : null;
+      if (!user || !user.isVerified || user.id !== session.userId) {
+        store.removeItem(STORAGE_SESSION_KEY);
+        continue;
+      }
+      return buildSession(user, session);
+    }
     return null;
   }
 
   function signOut() {
-    try {
-      storage.removeItem(STORAGE_SESSION_KEY);
-      if (typeof sessionStorage !== 'undefined') {
-        sessionStorage.removeItem(STORAGE_SESSION_KEY);
-      }
-    } catch (e) {}
+    storage.removeItem(STORAGE_SESSION_KEY);
+    tabStorage.removeItem(STORAGE_SESSION_KEY);
     return true;
   }
 
@@ -483,6 +686,9 @@ const AuthManager = (() => {
     confirmEmailVerification,
     resetPassword,
     hashPassword,
+    derivePasswordHash,
+    validatePassword,
+    configure,
     DEFAULT_ACCOUNTS
   };
 })();

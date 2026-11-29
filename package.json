@@ -4,7 +4,7 @@
   "description": "Student Grade & Report Card Generator with Strongest/Weakest Subject Analysis",
   "main": "js/app.js",
   "scripts": {
-    "start": "python -m http.server 3000",
+    "start": "python -m http.server 3000 --bind 127.0.0.1",
     "test:js": "node test_grade_calculator.js",
     "test:py": "python -m unittest test_grade_generator",
     "test": "npm run test:js && npm run test:py",

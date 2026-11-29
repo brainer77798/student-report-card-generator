@@ -26,11 +26,20 @@ const StorageManager = (() => {
       }
       return memoryStore[key] || null;
     },
+    // Returns false when the browser refused the write (storage full or disabled). The value then only lives in
+    // memory for this page view, so callers must NOT report it as saved.
     setItem: (key, val) => {
       if (typeof localStorage !== 'undefined') {
-        try { localStorage.setItem(key, val); return; } catch (e) {}
+        try {
+          localStorage.setItem(key, val);
+          return true;
+        } catch (e) {
+          memoryStore[key] = String(val);
+          return false;
+        }
       }
       memoryStore[key] = String(val);
+      return true;
     },
     removeItem: (key) => {
       if (typeof localStorage !== 'undefined') {
@@ -142,20 +151,47 @@ const StorageManager = (() => {
   /**
    * Generates a unique, normalized sandbox storage key for any user account
    */
+  function identityOf(userOrEmail) {
+    if (!userOrEmail) return '';
+    if (typeof userOrEmail === 'string') return userOrEmail.trim().toLowerCase();
+    if (userOrEmail.email) return String(userOrEmail.email).trim().toLowerCase();
+    if (userOrEmail.id) return String(userOrEmail.id).trim().toLowerCase();
+    return '';
+  }
+
+  /**
+   * Collision-free key: the lower-cased identity is hex-encoded, so john.doe@x.edu, john_doe@x.edu and
+   * john-doe@x.edu can never share a sandbox (the old scheme squashed every symbol to "_").
+   */
   function getUserSandboxKey(userOrEmail) {
     if (!userOrEmail) return 'gradeapp_sandbox_guest';
-    let ident = '';
-    if (typeof userOrEmail === 'string') {
-      ident = userOrEmail.trim().toLowerCase();
-    } else if (userOrEmail.email) {
-      ident = userOrEmail.email.trim().toLowerCase();
-    } else if (userOrEmail.id) {
-      ident = String(userOrEmail.id).trim().toLowerCase();
-    } else {
-      ident = 'guest';
+    const ident = identityOf(userOrEmail) || 'guest';
+    const hex = Array.from(new TextEncoder().encode(ident)).map(b => b.toString(16).padStart(2, '0')).join('');
+    return `${STORAGE_KEY_USER_SANDBOX_PREFIX}v2_${hex}`;
+  }
+
+  /** The key older builds used; only read, to migrate data that provably belongs to the same account. */
+  function getLegacySandboxKey(userOrEmail) {
+    const ident = identityOf(userOrEmail) || 'guest';
+    return `${STORAGE_KEY_USER_SANDBOX_PREFIX}${ident.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+  }
+
+  /**
+   * Parses a stored sandbox. When an owner e-mail is given, a payload recorded for a DIFFERENT account is refused.
+   */
+  function readSandbox(key, ownerEmail) {
+    const raw = storage.getItem(key);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      if (!parsed || !parsed.classData || !Array.isArray(parsed.classData.students)) return null;
+      if (ownerEmail && String(parsed.email || '').toLowerCase() !== ownerEmail) return null;
+      if (!Array.isArray(parsed.tasks)) parsed.tasks = [];
+      return parsed;
+    } catch (e) {
+      console.warn('Failed parsing stored sandbox:', key, e);
+      return null;
     }
-    const safeKey = ident.replace(/[^a-zA-Z0-9_]/g, '_');
-    return `${STORAGE_KEY_USER_SANDBOX_PREFIX}${safeKey}`;
   }
 
   /**
@@ -397,16 +433,18 @@ const StorageManager = (() => {
     }
 
     const key = getUserSandboxKey(user);
-    const raw = storage.getItem(key);
-    if (raw) {
-      try {
-        const parsed = JSON.parse(raw);
-        if (parsed && parsed.classData && Array.isArray(parsed.classData.students)) {
-          if (!Array.isArray(parsed.tasks)) parsed.tasks = [];
-          return parsed;
-        }
-      } catch (e) {
-        console.warn('Failed parsing stored sandbox for user:', key, e);
+    const owner = user.email ? String(user.email).trim().toLowerCase() : '';
+    const stored = readSandbox(key, owner);
+    if (stored) return stored;
+
+    // A sandbox saved by an older build: adopt it only if it was recorded for this very account.
+    const legacyKey = getLegacySandboxKey(user);
+    if (legacyKey !== key && owner) {
+      const legacy = readSandbox(legacyKey, owner);
+      if (legacy) {
+        saveUserDataForAccount(user, legacy);
+        storage.removeItem(legacyKey);
+        return legacy;
       }
     }
 
@@ -438,8 +476,7 @@ const StorageManager = (() => {
         preferences: data.preferences || {},
         updatedAt: new Date().toISOString()
       };
-      storage.setItem(key, JSON.stringify(payload));
-      return true;
+      return storage.setItem(key, JSON.stringify(payload));
     } catch (e) {
       console.error('StorageManager: Failed saving sandbox for', key, e);
       return false;
@@ -522,8 +559,7 @@ const StorageManager = (() => {
    */
   function saveActiveClass(classData) {
     try {
-      storage.setItem(STORAGE_KEY_ACTIVE_CLASS, JSON.stringify(classData));
-      return true;
+      return storage.setItem(STORAGE_KEY_ACTIVE_CLASS, JSON.stringify(classData));
     } catch (e) {
       console.error('Storage save error:', e);
       return false;
@@ -589,6 +625,7 @@ const StorageManager = (() => {
 
   return {
     getUserSandboxKey,
+    getLegacySandboxKey,
     createInitialSandboxForUser,
     loadUserDataForAccount,
     saveUserDataForAccount,
