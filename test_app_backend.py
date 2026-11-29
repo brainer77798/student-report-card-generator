@@ -15,6 +15,7 @@ Covers:
 import copy
 import json
 import os
+from datetime import datetime, timedelta, timezone
 import re
 import shutil
 import socket
@@ -168,6 +169,10 @@ class BackendTestCase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.db_path = os.path.join(self._tmp.name, "test.db")
         self.backend = ab.GradeAppBackend(self.db_path)
+        # most tests ask for several codes in a row; the dedicated throttling tests switch the cooldown back on
+        cooldown = mock.patch.object(ab, "OTP_RESEND_COOLDOWN_SECONDS", 0)
+        cooldown.start()
+        self.addCleanup(cooldown.stop)
 
     def tearDown(self):
         # Fails on Windows if any sqlite connection was leaked (file would stay locked).
@@ -192,6 +197,7 @@ class TestAuthentication(BackendTestCase):
         self.assertFalse(self.backend.sign_in("teacher@apex.edu", "nope")["success"])
         self.assertFalse(self.backend.sign_in("ghost@apex.edu", "x")["success"])
         self.assertFalse(self.backend.sign_in("", "")["success"])
+        self.assertEqual(self.backend.sign_in("ghost@apex.edu", "x")["message"], "Invalid email or password.")
 
     def test_login_lockout_after_repeated_failures(self):
         for _ in range(ab.MAX_LOGIN_ATTEMPTS):
@@ -255,7 +261,11 @@ class TestAuthentication(BackendTestCase):
         if first["otp_code"] != second["otp_code"]:
             self.assertFalse(self.backend.verify_signup_otp("new.user@school.edu", first["otp_code"])["success"])
         self.assertTrue(self.backend.verify_signup_otp("new.user@school.edu", second["otp_code"])["success"])
-        self.assertFalse(self.backend.resend_signup_otp("new.user@school.edu")["success"])  # already verified
+        sent_before = len(self.backend.get_sent_emails("new.user@school.edu"))
+        again = self.backend.resend_signup_otp("new.user@school.edu")  # already verified: neutral answer, nothing sent
+        self.assertTrue(again["delivery"]["generic"])
+        self.assertIsNone(again["otp_code"])
+        self.assertEqual(len(self.backend.get_sent_emails("new.user@school.edu")), sent_before)
 
     def test_expired_code_is_rejected(self):
         res = self.register()
@@ -270,7 +280,9 @@ class TestAuthentication(BackendTestCase):
         self.assertFalse(self.backend.verify_signup_otp("new.user@school.edu", "12345é")["success"])
 
     def test_forgot_password_flow(self):
-        self.assertFalse(self.backend.request_password_reset("ghost@apex.edu")["success"])
+        ghost = self.backend.request_password_reset("ghost@apex.edu")  # same answer as for a real address
+        self.assertTrue(ghost["success"] and ghost["otp_code"] is None)
+        self.assertFalse(self.backend.request_password_reset("not-an-email")["success"])
         req = self.backend.request_password_reset("student@apex.edu")
         self.assertTrue(req["success"])
         self.assertFalse(self.backend.reset_password("student@apex.edu", req["otp_code"], "weak")["success"])  # policy checked first
@@ -653,6 +665,219 @@ class TestRealProviders(BackendTestCase):
         raw.close()
         cfg = ab.GradeAppBackend(legacy).get_gateway_config()
         self.assertEqual((cfg["provider"], cfg["resend_api_key"], cfg["smtp_host"]), ("resend", "re_old", ""))
+
+
+class TestAccountAudit(BackendTestCase):
+    """Findings from the security audit of the Streamlit edition."""
+
+    # -- messages must not reveal who has an account
+    def test_sign_in_failure_is_worded_identically_for_unknown_and_wrong_password(self):
+        unknown = self.backend.sign_in("ghost@apex.edu", "Whatever123!")
+        wrong = self.backend.sign_in("teacher@apex.edu", "Whatever123!")
+        self.assertEqual(unknown, wrong)
+        self.assertEqual(unknown["message"], "Invalid email or password.")
+
+    def test_password_reset_cannot_be_used_to_find_registered_addresses(self):
+        real = self.backend.request_password_reset("student@apex.edu")
+        ghost = self.backend.request_password_reset("ghost@apex.edu")
+        self.assertTrue(real["success"] and ghost["success"])
+        self.assertEqual(set(real) - {"otp_code", "delivery"}, set(ghost) - {"otp_code", "delivery"})
+        self.assertTrue(ghost["delivery"]["generic"])
+        self.assertIsNone(ghost["otp_code"])
+        self.assertEqual(self.backend.get_sent_emails("ghost@apex.edu"), [], "nothing is sent to an unregistered address")
+        # a wrong/unknown code gives the same answer whether or not the account exists
+        a = self.backend.reset_password("ghost@apex.edu", "123456", "GoodPassw0rd!")
+        b = self.backend.reset_password("teacher@apex.edu", "123456", "GoodPassw0rd!")
+        self.assertEqual(a["message"], b["message"])
+        self.assertFalse(a["success"] or b["success"])
+
+    def test_resend_is_neutral_for_unknown_and_verified_addresses(self):
+        for address in ("ghost@apex.edu", "teacher@apex.edu"):
+            res = self.backend.resend_signup_otp(address)
+            self.assertTrue(res["success"])
+            self.assertTrue(res["delivery"]["generic"])
+            self.assertIsNone(res["otp_code"])
+            self.assertEqual(self.backend.get_sent_emails(address), [])
+
+    # -- code spam
+    def test_codes_are_throttled_per_address_whether_or_not_it_has_an_account(self):
+        with mock.patch.object(ab, "OTP_RESEND_COOLDOWN_SECONDS", 30):
+            self.register()
+            early = self.backend.resend_signup_otp("new.user@school.edu")
+            self.assertFalse(early["success"])
+            self.assertTrue(early["throttled"])
+            self.assertIn("wait", early["message"])
+            self.assertEqual(len(self.backend.get_sent_emails("new.user@school.edu")), 1, "no second email")
+            for address in ("student@apex.edu", "ghost@apex.edu"):  # real and unregistered behave the same
+                first = self.backend.request_password_reset(address)
+                second = self.backend.request_password_reset(address)
+                self.assertTrue(first["success"], address)
+                self.assertFalse(second["success"], address)
+                self.assertTrue(second["throttled"], address)
+            # a registered-but-unverified address cannot be re-registered (and re-mailed) inside the window either
+            again = self.backend.sign_up("Mail Bomber", "new.user@school.edu", "StrongPass123!")
+            self.assertTrue(again.get("throttled"))
+
+    def test_hourly_cap(self):
+        with mock.patch.object(ab, "OTP_RESEND_COOLDOWN_SECONDS", 0):
+            for _ in range(ab.OTP_MAX_PER_HOUR):
+                self.assertTrue(self.backend.request_password_reset("student@apex.edu")["success"])
+            capped = self.backend.request_password_reset("student@apex.edu")
+            self.assertFalse(capped["success"])
+            self.assertIn("Too many codes", capped["message"])
+            self.assertTrue(self.backend.request_password_reset("teacher@apex.edu")["success"], "other addresses are unaffected")
+
+    # -- squatting
+    def test_unverified_address_cannot_be_squatted(self):
+        squat = self.backend.sign_up("Squatter", "victim@school.edu", "Squatt3r-Pass!", role="admin")
+        owner = self.backend.sign_up("Real Owner", "victim@school.edu", "Owner-Pass-123", role="student")
+        self.assertTrue(squat["success"] and owner["success"])
+        with self.backend._connect() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM users WHERE email = 'victim@school.edu'").fetchone()[0], 1)
+        if squat["otp_code"] != owner["otp_code"]:
+            self.assertFalse(self.backend.verify_signup_otp("victim@school.edu", squat["otp_code"])["success"])
+        verified = self.backend.verify_signup_otp("victim@school.edu", owner["otp_code"])
+        self.assertTrue(verified["success"])
+        self.assertEqual((verified["user"]["name"], verified["user"]["role"]), ("Real Owner", "student"))
+        self.assertFalse(self.backend.sign_in("victim@school.edu", "Squatt3r-Pass!")["success"])
+        self.assertTrue(self.backend.sign_in("victim@school.edu", "Owner-Pass-123")["success"])
+        late = self.backend.sign_up("Late Squatter", "victim@school.edu", "Squatt3r-Pass!")
+        self.assertFalse(late["success"], "a verified address is taken")
+
+    # -- sessions that survive a refresh
+    def test_session_lifecycle(self):
+        token = self.backend.create_session("teacher@apex.edu")
+        self.assertGreaterEqual(len(token), 40)
+        with self.backend._connect() as conn:
+            stored = [r["token_hash"] for r in conn.execute("SELECT token_hash FROM sessions")]
+        self.assertEqual(len(stored), 1)
+        self.assertNotIn(token, stored, "only a hash of the token is stored")
+        user = self.backend.resume_session(token)
+        self.assertEqual(user["email"], "teacher@apex.edu")
+        self.assertNotIn("password_hash", user)
+        self.assertIsNone(self.backend.resume_session("not-a-real-token"))
+        self.assertIsNone(self.backend.resume_session(""))
+        self.assertIsNone(self.backend.resume_session("x" * 500))
+        self.backend.end_session(token)
+        self.assertIsNone(self.backend.resume_session(token))
+
+    def test_sessions_expire_go_idle_and_are_revoked(self):
+        def age(token, column, delta):
+            with self.backend._connect() as conn:
+                value = (datetime.now(timezone.utc) + delta).isoformat()
+                conn.execute(f"UPDATE sessions SET {column} = ? WHERE token_hash = ?", (value, self.backend._token_hash(token)))
+
+        t1 = self.backend.create_session("teacher@apex.edu")
+        age(t1, "last_seen", -timedelta(hours=ab.SESSION_IDLE_HOURS, minutes=1))
+        self.assertIsNone(self.backend.resume_session(t1), "idle too long")
+        t2 = self.backend.create_session("teacher@apex.edu")
+        age(t2, "expires_at", -timedelta(seconds=1))
+        self.assertIsNone(self.backend.resume_session(t2), "past its absolute lifetime")
+        # an active session is kept alive
+        t3 = self.backend.create_session("teacher@apex.edu")
+        age(t3, "last_seen", -timedelta(hours=ab.SESSION_IDLE_HOURS - 1))
+        self.assertIsNotNone(self.backend.resume_session(t3))
+        self.assertIsNotNone(self.backend.resume_session(t3), "touching it reset the idle clock")
+        # a password reset signs every device out
+        t4 = self.backend.create_session("student@apex.edu")
+        req = self.backend.request_password_reset("student@apex.edu")
+        self.assertTrue(self.backend.reset_password("student@apex.edu", req["otp_code"], "BrandNewPass456!")["success"])
+        self.assertIsNone(self.backend.resume_session(t4))
+        # sessions of an unverified or deleted account do not work
+        res = self.register()
+        unverified_token = self.backend.create_session("new.user@school.edu")
+        self.assertIsNone(self.backend.resume_session(unverified_token), "unverified accounts cannot hold a session")
+        self.backend.verify_signup_otp("new.user@school.edu", res["otp_code"])
+        t5 = self.backend.create_session("new.user@school.edu")
+        self.assertIsNotNone(self.backend.resume_session(t5))
+        with self.backend._connect() as conn:
+            conn.execute("DELETE FROM users WHERE email = 'new.user@school.edu'")
+        self.assertIsNone(self.backend.resume_session(t5), "deleted account")
+        self.backend.end_all_sessions("teacher@apex.edu")
+        self.assertIsNone(self.backend.resume_session(t3))
+
+    # -- administrator rights need a really-proven mailbox
+    def test_superadmin_requires_a_mailbox_proven_by_a_real_email(self):
+        with mock.patch.dict(os.environ, {"APEX_SUPERADMINS": "boss@school.edu, admin@apex.edu"}):
+            # demo mode: the code is shown on screen, so entering it proves nothing
+            res = self.backend.sign_up("Boss", "boss@school.edu", "StrongPass123!", role="admin")
+            self.assertTrue(self.backend.verify_signup_otp("boss@school.edu", res["otp_code"])["success"])
+            self.assertFalse(self.backend.is_superadmin("boss@school.edu"), "an on-screen code does not prove the mailbox")
+            self.assertFalse(self.backend.is_superadmin("admin@apex.edu"), "seeded demo accounts never qualify")
+            self.assertFalse(self.backend.is_superadmin("teacher@apex.edu"), "not listed")
+            self.assertFalse(self.backend.is_superadmin("ghost@school.edu"))
+            # a code that really arrived by e-mail does
+            with FakeSMTPServer() as server:
+                self.backend.save_gateway_config("smtp", smtp_host=server.host, smtp_port=str(server.port), smtp_user=server.username, smtp_password=server.password, smtp_from="a@b.co", smtp_security="none")
+                with mock.patch.dict(os.environ, {"APEX_SUPERADMINS": "real.boss@school.edu"}):
+                    self.backend.sign_up("Real Boss", "real.boss@school.edu", "StrongPass123!", role="admin")
+                    self.assertFalse(self.backend.is_superadmin("real.boss@school.edu"), "unverified")
+                    code = re.search(r"code is ([0-9]{6})", server.parts(server.messages[0])[0]).group(1)
+                    verified = self.backend.verify_signup_otp("real.boss@school.edu", code)
+                    self.assertTrue(verified["user"]["email_proven"])
+                    self.assertTrue(self.backend.is_superadmin("real.boss@school.edu"))
+            self.assertFalse(self.backend.is_superadmin(""))
+        self.assertFalse(self.backend.is_superadmin("real.boss@school.edu"), "not listed any more")
+
+    # -- input bounds
+    def test_input_length_limits(self):
+        self.assertFalse(self.backend.sign_up("N" * 121, "long.name@school.edu", "StrongPass123!")["success"])
+        self.assertFalse(self.backend.sign_up("Pat", "x" * 250 + "@school.edu", "StrongPass123!")["success"])
+        self.assertFalse(ab.evaluate_password_strength("Aa1!" * 33)["is_valid"], "over 128 characters")
+        self.assertTrue(ab.evaluate_password_strength("Aa1!" * 32)["is_valid"])
+        res = self.backend.sign_up("Pat Long", "pat.long@school.edu", "StrongPass123!", institution="I" * 500, roll_no="R" * 500)
+        self.assertTrue(res["success"])
+        self.backend.verify_signup_otp("pat.long@school.edu", res["otp_code"])
+        user = self.backend.sign_in("pat.long@school.edu", "StrongPass123!")["user"]
+        self.assertEqual((len(user["institution"]), len(user["roll_no"])), (120, 40))
+        self.assertFalse(self.backend.sign_in("a@b.co", "p" * 2000)["success"])
+        # CSV
+        students, errors = ab.parse_csv_to_students("Name,Roll,Class,Math\n" + "N" * 500 + "," + "R" * 500 + "," + "C" * 500 + ",50\n")
+        self.assertEqual((len(students[0]["name"]), len(students[0]["rollNo"]), len(students[0]["className"])), (120, 40, 60))
+        wide = "Name,Roll,Class," + ",".join(f"S{i}" for i in range(ab.MAX_SUBJECTS_PER_STUDENT + 1)) + "\nA,1,X," + ",".join(["5"] * (ab.MAX_SUBJECTS_PER_STUDENT + 1))
+        self.assertEqual(ab.parse_csv_to_students(wide)[0], [])
+        self.assertIn("subject columns", ab.parse_csv_to_students(wide)[1][0])
+        # tasks
+        with mock.patch.object(ab, "MAX_TASKS_PER_USER", 2):
+            self.backend.add_user_task("cap@school.edu", "one")
+            self.backend.add_user_task("cap@school.edu", "two")
+            with self.assertRaises(ValueError):
+                self.backend.add_user_task("cap@school.edu", "three")
+
+    # -- housekeeping
+    def test_old_rows_are_pruned(self):
+        old = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+        with self.backend._connect() as conn:
+            conn.execute("INSERT INTO otps (email, purpose, code, expires_at, used, attempts, created_at) VALUES ('old@x.co','signup','111111',?,0,0,?)", (old, old))
+            conn.execute("INSERT INTO sent_emails (id, recipient_email, subject, verification_code, provider, status, html_body, external, created_at) VALUES ('m_old','old@x.co','s','1','managed','ok','b',0,?)", (old,))
+            conn.execute("INSERT INTO sessions (token_hash, user_email, created_at, last_seen, expires_at) VALUES ('h_old','old@x.co',?,?,?)", (old, old, old))
+        self.backend.request_password_reset("student@apex.edu")  # any send triggers housekeeping
+        self.backend.create_session("teacher@apex.edu")
+        with self.backend._connect() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM otps WHERE email = 'old@x.co'").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM sent_emails WHERE id = 'm_old'").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM sessions WHERE token_hash = 'h_old'").fetchone()[0], 0)
+
+    def test_old_database_gets_the_new_columns(self):
+        legacy = os.path.join(self._tmp.name, "v1.db")
+        raw = sqlite3.connect(legacy)
+        raw.executescript(
+            """
+            CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, role TEXT NOT NULL,
+                role_label TEXT NOT NULL, institution TEXT NOT NULL, roll_no TEXT, salt TEXT NOT NULL,
+                password_hash TEXT NOT NULL, is_verified INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
+                failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until TEXT);
+            CREATE TABLE otps (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL, purpose TEXT NOT NULL,
+                code TEXT NOT NULL, expires_at TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0);
+            """
+        )
+        raw.commit()
+        raw.close()
+        upgraded = ab.GradeAppBackend(legacy)
+        res = upgraded.sign_up("Legacy Lee", "lee@school.edu", "StrongPass123!")
+        self.assertTrue(upgraded.verify_signup_otp("lee@school.edu", res["otp_code"])["success"])
+        token = upgraded.create_session("lee@school.edu")
+        self.assertEqual(upgraded.resume_session(token)["email"], "lee@school.edu")
 
 
 class TestTenantIsolation(BackendTestCase):

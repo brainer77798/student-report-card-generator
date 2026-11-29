@@ -14,7 +14,6 @@ from __future__ import annotations
 import copy
 import json
 import math
-import os
 import re
 import secrets
 from datetime import date, datetime, timedelta
@@ -64,17 +63,6 @@ def md(text: Any) -> str:
     return re.sub(r"([\\`*_{}\[\]()#+\-.!|<>~$:])", r"\\\1", str(text if text is not None else ""))
 
 
-def superadmins() -> set:
-    """Accounts allowed to edit the server-wide e-mail gateway (APEX_SUPERADMINS, comma separated)."""
-    raw = os.environ.get("APEX_SUPERADMINS", "")
-    if not raw:
-        try:
-            raw = str(st.secrets.get("APEX_SUPERADMINS", ""))
-        except Exception:
-            raw = ""
-    return {item.strip().lower() for item in raw.split(",") if item.strip()}
-
-
 def flash(kind: str, message: str) -> None:
     st.session_state["flash"] = (kind, message)
 
@@ -96,6 +84,7 @@ def init_state() -> None:
         "editor_version": 0,
         "upload_nonce": 0,
         "nav": PAGE_STUDIO,
+        "session_token": None,
     }
     for key, value in defaults.items():
         st.session_state.setdefault(key, value)
@@ -124,7 +113,7 @@ def pages_for(user: Dict[str, Any]) -> List[str]:
     pages = [PAGE_STUDIO, PAGE_GRADEBOOK, PAGE_CARD, PAGE_TASKS]
     if user["role"] == "admin":
         pages.append(PAGE_SETTINGS)
-    if user["email"].lower() in superadmins():
+    if get_backend().is_superadmin(user["email"]):
         pages.append(PAGE_GATEWAY)
     return pages
 
@@ -136,8 +125,14 @@ def own_student_index(user: Dict[str, Any], data: Dict[str, Any]) -> int:
     return 0
 
 
-def log_in(user: Dict[str, Any]) -> None:
-    data = get_backend().get_user_sandbox(user)
+def log_in(user: Dict[str, Any], remember: bool = False, resumed_token: Optional[str] = None) -> None:
+    """Starts the user's workspace. With `remember`, a server-side session token is kept in the URL so a browser
+    refresh does not sign the user out (it is stored hashed; idle 12 h or 7 days in total ends it)."""
+    backend = get_backend()
+    data = backend.get_user_sandbox(user)
+    token = resumed_token or (backend.create_session(user["email"]) if remember else None)
+    if token:
+        st.query_params["s"] = token
     st.session_state.update(
         user=user,
         class_data=data,
@@ -147,13 +142,41 @@ def log_in(user: Dict[str, Any]) -> None:
         pending_email="",
         last_delivery=None,
         nav=pages_for(user)[0],
+        session_token=token,
     )
-    flash("success", f"Welcome, {user['name']}! Your private workspace is loaded.")
+    if not resumed_token:
+        flash("success", f"Welcome, {md(user['name'])}! Your private workspace is loaded.")
 
 
 def sign_out() -> None:
+    token = st.session_state.get("session_token")
+    if token:
+        get_backend().end_session(token)
     for key in list(st.session_state.keys()):
         del st.session_state[key]
+    st.query_params.clear()
+
+
+def restore_session() -> None:
+    """A browser refresh creates a brand-new Streamlit session; the token in the URL brings the user back.
+    A token that was revoked (password reset, sign-out elsewhere), expired or belongs to a deleted account signs out."""
+    backend = get_backend()
+    token = st.session_state["session_token"]
+    if st.session_state["user"]:
+        if token and backend.resume_session(token) is None:
+            sign_out()
+            init_state()
+            flash("warning", "Your session has ended. Please sign in again.")
+        elif token and st.query_params.get("s") != token:
+            st.query_params["s"] = token
+        return
+    candidate = st.query_params.get("s")
+    if candidate:
+        user = backend.resume_session(candidate)
+        if user:
+            log_in(user, resumed_token=candidate)
+        else:
+            st.query_params.clear()
 
 
 def report_for(student: Dict[str, Any], tone: Optional[str] = None) -> Dict[str, Any]:
@@ -205,7 +228,7 @@ def render_delivery_center(email: str, expanded: bool = True) -> None:
     messages = get_backend().get_sent_emails(email, limit=5)
     if not messages:
         return
-    with st.expander(f"📬 Delivery Center - demo inbox for {email} ({len(messages)})", expanded=expanded):
+    with st.expander(f"📬 Delivery Center - demo inbox for {md(email)} ({len(messages)})", expanded=expanded):
         st.caption("Demo mode: no e-mail provider is configured, so verification codes are delivered here instead of to a real inbox.")
         for msg in messages:
             stamp = msg["created_at"][:19].replace("T", " ")
@@ -232,17 +255,21 @@ def start_verification(result: Dict[str, Any], step: str) -> None:
 def auth_sign_in() -> None:
     backend = get_backend()
     with st.form("signin_form"):
-        email = st.text_input("Email address", placeholder="you@school.edu")
-        password = st.text_input("Password", type="password")
+        email = st.text_input("Email address", placeholder="you@school.edu", autocomplete="username", max_chars=254)
+        password = st.text_input("Password", type="password", autocomplete="current-password", max_chars=1024)
+        remember = st.checkbox("Keep me signed in on this browser", value=True, help="Stays signed in after a page refresh for up to 12 hours of inactivity (7 days in total). Untick on a shared computer.")
         submitted = st.form_submit_button("Sign In", type="primary")
     if submitted:
         res = backend.sign_in(email, password)
         if res["success"]:
-            log_in(res["user"])
+            log_in(res["user"], remember=remember)
             st.rerun()
         elif res.get("requires_verification"):
             fresh = backend.resend_signup_otp(res["email"])
-            start_verification(fresh if fresh["success"] else {"email": res["email"], "otp_code": None, "delivery": {}}, "verify")
+            if fresh["success"]:
+                start_verification(fresh, "verify")
+            else:  # e.g. a code was sent moments ago: keep that one, do not send another
+                start_verification({"email": res["email"], "otp_code": None, "delivery": {"throttled": True, "message": fresh.get("message")}}, "verify")
             st.rerun()
         else:
             st.error(res["message"])
@@ -254,19 +281,19 @@ def auth_sign_in() -> None:
             if col.button(label, key=f"demo_{demo_email}"):
                 res = backend.sign_in(demo_email, "Password123!")
                 if res["success"]:
-                    log_in(res["user"])
+                    log_in(res["user"], remember=True)
                     st.rerun()
                 st.error(res["message"])
 
 
 def auth_sign_up() -> None:
     backend = get_backend()
-    name = st.text_input("Full name", key="su_name", max_chars=120)
-    email = st.text_input("Email address", key="su_email", max_chars=254)
+    name = st.text_input("Full name", key="su_name", max_chars=120, autocomplete="name")
+    email = st.text_input("Email address", key="su_email", max_chars=254, autocomplete="email")
     role = st.selectbox("Account type", list(ROLE_LABELS), format_func=ROLE_LABELS.get, key="su_role")
     institution = st.text_input("Institution", value="Apex International Academy", key="su_inst", max_chars=120)
     roll_no = st.text_input("Roll / student ID (students)", key="su_roll", max_chars=40) if role == "student" else ""
-    password = st.text_input("Password (8+ characters, mix letters, numbers or symbols)", type="password", key="su_pw")
+    password = st.text_input("Password (8+ characters, mix letters, numbers or symbols)", type="password", key="su_pw", autocomplete="new-password", max_chars=ab.MAX_PASSWORD_LENGTH)
     password_meter(password)
     if st.button("Create account", type="primary", key="su_submit"):
         res = backend.sign_up(name, email, password, role=role, institution=institution, roll_no=roll_no)
@@ -279,7 +306,7 @@ def auth_sign_up() -> None:
 
 def auth_forgot() -> None:
     with st.form("forgot_form"):
-        email = st.text_input("Registered email address")
+        email = st.text_input("Registered email address", autocomplete="username", max_chars=254)
         submitted = st.form_submit_button("Send reset code", type="primary")
     if submitted:
         res = get_backend().request_password_reset(email)
@@ -294,12 +321,18 @@ def delivery_notice() -> None:
     """Says exactly what happened to the code: e-mailed, failed (with the provider's reason) or demo mode."""
     result = st.session_state.get("last_delivery") or {}
     delivery = result.get("delivery") or {}
-    email = st.session_state["pending_email"]
-    if delivery.get("external_sent"):
+    email = md(st.session_state["pending_email"])
+    resetting = st.session_state["auth_step"] == "reset"
+    if delivery.get("throttled"):
+        st.info(md(delivery.get("message") or "A code was sent a moment ago. Check your inbox and spam folder, or request a new one shortly."))
+    elif delivery.get("generic") or (resetting and delivery.get("external_sent")):
+        # identical wording whether or not the address has an account, so this screen cannot be used to find out
+        st.info(f"If an account exists for {email}, a 6-digit code has been sent. Check your inbox and spam folder; it expires in {ab.OTP_TTL_MINUTES} minutes.")
+    elif delivery.get("external_sent"):
         label = ab.PROVIDER_LABELS.get(delivery.get("provider"), "your e-mail provider")
         st.success(f"✉️ A 6-digit code was emailed to {email} via {label}. Check your inbox and spam folder; it expires in {ab.OTP_TTL_MINUTES} minutes.")
     elif delivery.get("error") or (ab.require_real_email() and delivery):
-        st.error(f"The code could NOT be emailed to {email}. {delivery.get('error') or ab.EMAIL_NOT_CONFIGURED}")
+        st.error(f"The code could NOT be emailed to {email}. {md(delivery.get('error') or ab.EMAIL_NOT_CONFIGURED)}")
         if not ab.require_real_email():
             st.info("So you are not locked out, the code was placed in the demo Delivery Center below. Ask the site administrator to fix the e-mail settings.")
     elif delivery:
@@ -341,9 +374,9 @@ def auth_reset() -> None:
     st.subheader("Reset your password")
     delivery_notice()
     code = st.text_input("6-digit reset code", max_chars=6, key="rs_code")
-    new_pw = st.text_input("New password", type="password", key="rs_pw")
+    new_pw = st.text_input("New password", type="password", key="rs_pw", autocomplete="new-password", max_chars=ab.MAX_PASSWORD_LENGTH)
     password_meter(new_pw)
-    confirm = st.text_input("Confirm new password", type="password", key="rs_pw2")
+    confirm = st.text_input("Confirm new password", type="password", key="rs_pw2", autocomplete="new-password", max_chars=ab.MAX_PASSWORD_LENGTH)
     if st.button("Update password", type="primary"):
         if new_pw != confirm:
             st.error("The two passwords do not match.")
@@ -498,7 +531,7 @@ def convert_weakest_to_task(student: Dict[str, Any], report: Dict[str, Any]) -> 
     title = f"Focus Revision: Target {sub['percentage']:.1f}% in {sub['name']} ({report['insights']['weakness_tip']})"
     due = (date.today() + timedelta(days=3)).isoformat()
     get_backend().add_user_task(current_user()["email"], title, subject=sub["name"], priority="high", due_date=due)
-    flash("success", f"⚡ Converted {sub['name']} into a high-priority study task (see Study Tasks).")
+    flash("success", f"⚡ Converted {md(sub['name'])} into a high-priority study task (see Study Tasks).")
 
 
 def page_studio() -> None:
@@ -560,7 +593,7 @@ def page_studio() -> None:
         )
         valid, problems = subjects_from_frame(edited)
         for message in problems:
-            st.warning(message)
+            st.warning(md(message))
         if valid != student.get("subjects"):
             student["subjects"] = valid
             persist()
@@ -651,7 +684,7 @@ def add_student_form(data: Dict[str, Any]) -> None:
                     subjects = [{**s, "obtained": 0.0} for s in copy.deepcopy(data["students"][0].get("subjects", []))]
                 data["students"].append({"id": f"std_{secrets.token_hex(4)}", "name": name.strip(), "rollNo": roll.strip(), "className": cls.strip() or "General", "subjects": subjects})
                 persist()
-                flash("success", f"Added {name.strip()}. Open the Student Studio to enter marks.")
+                flash("success", f"Added {md(name.strip())}. Open the Student Studio to enter marks.")
                 st.rerun()
 
 
@@ -680,7 +713,7 @@ def data_portability(data: Dict[str, Any]) -> None:
         else:
             students, errors = ab.parse_csv_to_students(upload.getvalue().decode("utf-8-sig", errors="replace"))
             for message in errors[:15]:
-                st.warning(message)
+                st.warning(md(message))
             if len(errors) > 15:
                 st.caption(f"...and {len(errors) - 15} more notices.")
             if students:
@@ -699,7 +732,7 @@ def data_portability(data: Dict[str, Any]) -> None:
             except json.JSONDecodeError:
                 restored, notes = None, ["That file is not valid JSON."]
             for message in notes[:15]:
-                st.warning(message)
+                st.warning(md(message))
             if restored and st.button(f"Replace this class with the backup ({len(restored['students'])} students)", type="primary", key="json_apply"):
                 data.clear()
                 data.update(restored)
@@ -757,13 +790,13 @@ def page_gradebook() -> None:
     if len(students) > 1:
         with st.expander("🗑️ Remove a student"):
             victim = st.selectbox("Student to remove", list(range(len(students))), format_func=lambda i: f"{students[i]['name']} ({students[i]['rollNo']})", key="rm_pick")
-            sure = st.checkbox(f"Yes, permanently remove {students[victim]['name']} and their marks", key="rm_confirm")
+            sure = st.checkbox(f"Yes, permanently remove {md(students[victim]['name'])} and their marks", key="rm_confirm")
             if st.button("Remove student", disabled=not sure):
                 removed = students.pop(victim)
                 st.session_state["active_idx"] = 0
                 st.session_state["editor_version"] += 1
                 persist()
-                flash("success", f"Removed {removed['name']}.")
+                flash("success", f"Removed {md(removed['name'])}.")
                 st.rerun()
 
     with st.expander("💾 Import / export & backup"):
@@ -977,6 +1010,7 @@ def sidebar(user: Dict[str, Any]) -> str:
 
 def main() -> None:
     init_state()
+    restore_session()
     if not st.session_state["user"]:
         auth_screen()
         return

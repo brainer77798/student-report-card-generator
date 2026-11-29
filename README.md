@@ -36,10 +36,15 @@ It includes the **Challenge feature**: automated diagnostics that identify a stu
 | | Web app | Streamlit edition |
 |---|---|---|
 | Storage | Browser `localStorage` | SQLite (`APEX_DB_PATH`) |
-| Password hashing | Salted SHA-256 (client side) | Salted PBKDF2-HMAC-SHA256, 100k rounds |
-| OTP | Crypto-random, purpose-bound, single use, 5 attempts | Same, plus 15-minute expiry and revocation of older codes |
-| Login lockout | – | 5 wrong passwords → 5-minute lock |
-| Roles | Cosmetic (badge + default tab) | **Enforced**: students cannot open the gradebook or settings; only admins see Institution Settings; only `APEX_SUPERADMINS` see the e-mail gateway |
+| Password hashing | Salted PBKDF2-HMAC-SHA256, 100k rounds (older SHA-256 records upgrade on next sign-in) | Salted PBKDF2-HMAC-SHA256, 100k rounds |
+| Password policy | 8-128 characters with mixed case, a digit or a symbol | Same |
+| One-time codes | Crypto-random, purpose-bound, single use, 5 attempts, 30 s between sends | Same, plus 15-minute expiry, revocation of older codes and at most 6 per address per hour |
+| Login lockout | 5 wrong passwords → 5-minute lock | 5 wrong passwords → 5-minute lock |
+| Sessions | "Remember this device" = 30 days, otherwise this tab for 12 h; re-checked against the account on every load | "Keep me signed in" survives a refresh (token in the URL, stored hashed server-side; ends after 12 h idle / 7 days, on sign-out and on password reset) |
+| Not signed in | You are a **guest** (the sign-in dialog opens; closing it browses as a guest) | Sign-in required |
+| Who has an account | Messages may say (the data is in your own browser anyway) | Never revealed: same wording for unknown and known addresses on sign-in, reset and resend |
+| Look-alike addresses | Each address has its own workspace (`john.doe@` and `john_doe@` no longer share data) | Per-address rows |
+| Roles | Cosmetic (badge + default tab) | **Enforced**: students cannot open the gradebook or settings; only admins see Institution Settings; only `APEX_SUPERADMINS` accounts **that proved their mailbox with a code that really arrived by e-mail** see the e-mail gateway |
 | E-mail | Demo mode or **EmailJS** (the only provider a browser can call) | Demo mode, **SMTP**, Resend or EmailJS (sent from the server) |
 
 > ⚠️ The web app's authentication is a **demo**: everything lives in the visitor's own browser, so it is not a security boundary. Use the Streamlit edition for anything multi-user.
@@ -70,7 +75,7 @@ python grade_generator.py --demo   # classroom cohort demo
 
 ### Tests
 ```powershell
-npm test            # web app (16 suites) + CLI — no extra packages needed
+npm test            # web app (18 suites) + CLI — no extra packages needed
 npm install         # once: installs jsdom for the DOM-level web test
 npm run test:ui     # the real index.html in a DOM: sign-up -> code screen -> paste -> verify, in demo / emailed / failed modes
 npm run test:app    # Streamlit edition: backend, real SMTP server, JS/Python parity, headless UI (needs requirements.txt)
@@ -118,7 +123,7 @@ Set `APEX_SUPERADMINS=you@example.com` to get the **Email Gateway** page, which 
 | `RESEND_API_KEY`, `RESEND_FROM_EMAIL` | Real e-mail through [Resend](https://resend.com) (needs a verified sending domain to reach other people). |
 | `EMAILJS_SERVICE_ID`, `EMAILJS_TEMPLATE_ID`, `EMAILJS_PUBLIC_KEY` | Real e-mail through EmailJS. |
 | `APEX_DISABLE_DEMO_ACCOUNTS=1` | Remove the three demo logins (their password is public). |
-| `APEX_SUPERADMINS=you@example.com` | Comma-separated accounts allowed to edit the server-wide e-mail gateway page. |
+| `APEX_SUPERADMINS=you@example.com` | Comma-separated accounts allowed to edit the server-wide e-mail gateway page. They must also have verified their address with a code that was really e-mailed (so configure a provider first, via secrets), otherwise anyone could register that address in demo mode and take over. |
 | `APEX_DB_PATH` | SQLite file location. Streamlit Cloud's default (temp dir) is wiped on redeploy; point it at a persistent volume or use another host if data must survive. |
 
 ---
@@ -140,7 +145,7 @@ Set `APEX_SUPERADMINS=you@example.com` to get the **Email Gateway** page, which 
 ├── app_backend.py              # Streamlit engine: SQLite store, auth, e-mail, grading, CSV, HTML cards
 ├── grade_generator.py          # CLI
 ├── .streamlit/                 # Theme/config + secrets.example.toml
-├── test_grade_calculator.js    # Web app tests (16 suites)
+├── test_grade_calculator.js    # Web app tests (18 suites)
 ├── test_grade_generator.py     # CLI tests
 ├── test_app_backend.py         # Engine tests incl. JS parity
 ├── test_streamlit_app.py       # Headless Streamlit UI tests
@@ -155,4 +160,6 @@ Set `APEX_SUPERADMINS=you@example.com` to get the **Email Gateway** page, which 
 - The Streamlit edition has no digital-signature pad; report cards carry printed signature lines.
 - Demo mode sends no e-mail at all and shows codes on screen; it is for evaluation only (see `APEX_REQUIRE_REAL_EMAIL`).
 - In the web app a browser cannot reach Resend, SendGrid etc. (they send no CORS headers); use EmailJS there, or the Streamlit edition for server-side providers.
+- The Streamlit sign-in token lives in the page URL (that is what lets a refresh keep you signed in). Do not share or paste the address bar of a signed-in tab; untick *Keep me signed in* on shared computers, and use **Sign out**, which revokes the token.
+- Both apps lock an account for 5 minutes after 5 wrong passwords, so someone who knows your address can briefly lock you out (the price of stopping guessing).
 - Attendance defaults in the web app's report cards to 95/100 when none was entered; the Streamlit edition shows "N/A" instead of inventing one.

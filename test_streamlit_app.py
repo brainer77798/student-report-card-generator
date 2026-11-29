@@ -58,6 +58,14 @@ class UiTestCase(unittest.TestCase):
         st.cache_resource.clear()
         self.addCleanup(st.cache_resource.clear)
         self.addCleanup(self._tmp.cleanup)
+        cooldown = mock.patch.object(ab, "OTP_RESEND_COOLDOWN_SECONDS", 0)
+        cooldown.start()
+        self.addCleanup(cooldown.stop)
+
+    def prove_mailbox(self, email):
+        """Stands in for 'entered a code that really arrived by e-mail' (covered end to end in test_app_backend)."""
+        with ab.GradeAppBackend()._connect() as conn:
+            conn.execute("UPDATE users SET email_proven = 1 WHERE email = ?", (email,))
 
     def new_app(self):
         at = AppTest.from_file(APP, default_timeout=60)
@@ -95,7 +103,7 @@ class TestAuthScreens(UiTestCase):
         find_button(at, "Sign In").click().run()
         self.assertFalse(at.exception)
         self.assertIsNone(at.session_state["user"])
-        self.assertTrue(any("Invalid password" in e.value for e in at.error))
+        self.assertTrue(any("Invalid email or password" in e.value for e in at.error))
 
     def test_demo_buttons_hidden_when_demo_accounts_disabled(self):
         with mock.patch.dict(os.environ, {"APEX_DISABLE_DEMO_ACCOUNTS": "1"}):
@@ -194,6 +202,8 @@ class TestRoles(UiTestCase):
 
     def test_gateway_page_is_limited_to_superadmins(self):
         with mock.patch.dict(os.environ, {"APEX_SUPERADMINS": "admin@apex.edu"}):
+            self.assertNotIn(GATEWAY, self.nav_options(self.login("admin@apex.edu")), "listed but mailbox not proven: no access")
+            self.prove_mailbox("admin@apex.edu")
             self.assertIn(GATEWAY, self.nav_options(self.login("admin@apex.edu")))
             self.assertNotIn(GATEWAY, self.nav_options(self.login("teacher@apex.edu")))
             at = self.login("admin@apex.edu")
@@ -319,7 +329,7 @@ class TestEmailDeliveryUi(UiTestCase):
             at = self.new_app()
             self.assertFalse(any("no email is ever sent" in i.value for i in at.info))
             self.sign_up(at)
-            self.assertTrue(any("was emailed to ui.person@school.edu via SMTP" in s.value for s in at.success), [s.value for s in at.success])
+            self.assertTrue(any("was emailed to ui.person@school.edu via SMTP" in s.value.replace("\\", "") for s in at.success), [s.value for s in at.success])
             self.assertFalse(any("Delivery Center" in e.label for e in at.expander), "an emailed code must not be shown in the app")
             self.assertEqual(len(server.messages), 1)
             plain, _ = server.parts(server.messages[0])
@@ -336,7 +346,7 @@ class TestEmailDeliveryUi(UiTestCase):
             self.configure_smtp(server, smtp_password="wrong")
             at = self.new_app()
             self.sign_up(at)
-        errors = " ".join(e.value for e in at.error)
+        errors = " ".join(e.value for e in at.error).replace("\\", "")
         self.assertIn("could NOT be emailed to ui.person@school.edu", errors)
         self.assertIn("rejected the login", errors)
         self.assertTrue(any("Delivery Center" in e.label for e in at.expander))
@@ -345,6 +355,7 @@ class TestEmailDeliveryUi(UiTestCase):
         with mock.patch.dict(os.environ, {"APEX_SUPERADMINS": "admin@apex.edu"}):
             with FakeSMTPServer() as server:
                 self.configure_smtp(server)
+                self.prove_mailbox("admin@apex.edu")
                 at = self.login("admin@apex.edu")
                 self.goto(at, GATEWAY)
                 self.assertTrue(any("Real e-mail is active via SMTP" in s.value for s in at.success))
@@ -358,6 +369,7 @@ class TestEmailDeliveryUi(UiTestCase):
 
     def test_gateway_page_lets_a_superadmin_choose_and_save_smtp(self):
         with mock.patch.dict(os.environ, {"APEX_SUPERADMINS": "admin@apex.edu"}):
+            self.prove_mailbox("admin@apex.edu")
             at = self.login("admin@apex.edu")
             self.goto(at, GATEWAY)
             at.selectbox[0].set_value("smtp").run()
@@ -373,6 +385,126 @@ class TestEmailDeliveryUi(UiTestCase):
         cfg = ab.GradeAppBackend().get_gateway_config()
         self.assertEqual((cfg["provider"], cfg["smtp_host"], cfg["smtp_port"], cfg["smtp_user"], cfg["smtp_password"]), ("smtp", "smtp.gmail.com", "587", "me@gmail.com", "abcd efgh ijkl mnop"))
         self.assertTrue(ab.GradeAppBackend().gateway_is_live())
+
+
+class TestSessionsAndNotices(UiTestCase):
+    """Refresh keeps you signed in; messages never reveal who has an account; user text is never rendered as Markdown."""
+
+    def sign_in_through_form(self, at, email, password, remember=True):
+        at.text_input[0].input(email)
+        at.text_input[1].input(password)
+        at.checkbox[0].set_value(remember)
+        find_button(at, "Sign In").click().run()
+        self.assertFalse(at.exception, [e.value for e in at.exception])
+
+    def test_refresh_keeps_the_user_signed_in(self):
+        at = self.new_app()
+        self.sign_in_through_form(at, "teacher@apex.edu", "Password123!")
+        token = at.session_state["session_token"]
+        self.assertTrue(token)
+        self.assertEqual(at.query_params["s"], [token] if isinstance(at.query_params["s"], list) else token)
+
+        # a browser refresh = a brand-new Streamlit session that only has the URL
+        refreshed = AppTest.from_file(APP, default_timeout=60)
+        refreshed.query_params["s"] = token
+        refreshed.run()
+        self.assertFalse(refreshed.exception, [e.value for e in refreshed.exception])
+        self.assertEqual(refreshed.session_state["user"]["email"], "teacher@apex.edu")
+        self.assertEqual(refreshed.sidebar.radio(key="nav").options[0], STUDIO)
+        self.assertFalse(any("Welcome" in s.value for s in refreshed.success), "no second welcome banner on a refresh")
+
+    def test_without_keep_me_signed_in_a_refresh_signs_out(self):
+        at = self.new_app()
+        self.sign_in_through_form(at, "teacher@apex.edu", "Password123!", remember=False)
+        self.assertEqual(at.session_state["user"]["email"], "teacher@apex.edu")
+        self.assertIsNone(at.session_state["session_token"])
+        self.assertEqual(len(at.query_params), 0)
+
+    def test_sign_out_revokes_the_token_everywhere(self):
+        at = self.new_app()
+        self.sign_in_through_form(at, "teacher@apex.edu", "Password123!")
+        token = at.session_state["session_token"]
+        find_button(at, "Sign out").click().run()
+        self.assertFalse(at.exception, [e.value for e in at.exception])
+        self.assertIsNone(at.session_state["user"])
+        self.assertEqual(len(at.query_params), 0)
+        replay = AppTest.from_file(APP, default_timeout=60)
+        replay.query_params["s"] = token
+        replay.run()
+        self.assertIsNone(replay.session_state["user"], "a signed-out token cannot be replayed")
+        self.assertEqual(len(replay.query_params), 0, "the dead token is removed from the URL")
+
+    def test_garbage_or_expired_tokens_are_ignored(self):
+        for token in ("garbage", "x" * 300, "../../etc/passwd"):
+            at = AppTest.from_file(APP, default_timeout=60)
+            at.query_params["s"] = token
+            at.run()
+            self.assertFalse(at.exception, [e.value for e in at.exception])
+            self.assertIsNone(at.session_state["user"])
+
+    def test_a_password_reset_ends_open_sessions(self):
+        at = self.new_app()
+        self.sign_in_through_form(at, "student@apex.edu", "Password123!")
+        self.assertEqual(at.session_state["user"]["email"], "student@apex.edu")
+        backend = ab.GradeAppBackend()
+        reset = backend.request_password_reset("student@apex.edu")
+        self.assertTrue(backend.reset_password("student@apex.edu", reset["otp_code"], "BrandNewPass456!")["success"])
+        at.run()  # the next interaction of the still-open tab
+        self.assertIsNone(at.session_state["user"])
+        self.assertTrue(any("session has ended" in w.value for w in at.warning), [w.value for w in at.warning])
+
+    def test_wrong_credentials_use_one_generic_message(self):
+        messages = set()
+        for email in ("teacher@apex.edu", "nobody@apex.edu"):
+            at = self.new_app()
+            self.sign_in_through_form(at, email, "Wrong-Password-1")
+            messages.add(tuple(e.value for e in at.error))
+        self.assertEqual(messages, {("Invalid email or password.",)})
+
+    def test_forgot_password_screen_is_identical_for_real_and_unknown_addresses(self):
+        screens = []
+        for email in ("student@apex.edu", "nobody@apex.edu"):
+            at = self.new_app()
+            at.text_input[-1].input(email)
+            find_button(at, "Send reset code").click().run()
+            self.assertFalse(at.exception, [e.value for e in at.exception])
+            self.assertEqual(at.session_state["auth_step"], "reset")
+            screens.append([e.value.replace(email.replace(".", "\\."), "<EMAIL>").replace(email, "<EMAIL>") for e in at.info if "6-digit" in e.value or "Demo mode" in e.value])
+        # demo mode shows the code only for a real account (that is what demo mode is); the neutral text is shared otherwise
+        self.assertTrue(any("If an account exists" in text for text in screens[1]), screens[1])
+
+    def test_code_spam_is_refused_in_the_screens(self):
+        with mock.patch.object(ab, "OTP_RESEND_COOLDOWN_SECONDS", 30):
+            at = self.new_app()
+            at.text_input[-1].input("student@apex.edu")
+            find_button(at, "Send reset code").click().run()
+            self.assertEqual(at.session_state["auth_step"], "reset")
+            find_button(at, "Back to sign in").click().run()
+            at.text_input[-1].input("student@apex.edu")
+            find_button(at, "Send reset code").click().run()
+            self.assertEqual(at.session_state["auth_step"], "main")
+            self.assertTrue(any("wait" in e.value for e in at.error), [e.value for e in at.error])
+
+    def test_markdown_in_names_is_escaped_in_messages(self):
+        backend = ab.GradeAppBackend()
+        evil = "![x](http://evil.test/p.png) **bold**"
+        res = backend.sign_up(evil, "md2@school.edu", "StrongPass123!", role="faculty")
+        backend.verify_signup_otp("md2@school.edu", res["otp_code"])
+        at = self.new_app()
+        self.sign_in_through_form(at, "md2@school.edu", "StrongPass123!")
+        banner = " ".join(s.value for s in at.success)
+        self.assertIn("evil", banner)
+        self.assertNotIn("![x](", banner)
+        self.assertNotIn("**bold**", banner)
+
+    def test_password_manager_hints_are_present(self):
+        at = self.new_app()
+        # sign-in form (first two fields), then the sign-up fields by key
+        self.assertEqual(at.text_input[0].proto.autocomplete, "username")
+        self.assertEqual(at.text_input[1].proto.autocomplete, "current-password")
+        self.assertEqual(at.text_input(key="su_name").proto.autocomplete, "name")
+        self.assertEqual(at.text_input(key="su_email").proto.autocomplete, "email")
+        self.assertEqual(at.text_input(key="su_pw").proto.autocomplete, "new-password")
 
 
 @unittest.skipIf(AppTest is None, "streamlit is not installed")

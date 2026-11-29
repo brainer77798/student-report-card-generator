@@ -51,6 +51,13 @@ MAX_LOGIN_ATTEMPTS = 5        # wrong passwords before the account is temporaril
 LOGIN_LOCK_MINUTES = 5
 MAX_CSV_STUDENTS = 500
 MAX_SUBJECTS_PER_STUDENT = 40
+MAX_PASSWORD_LENGTH = 128
+MAX_TASKS_PER_USER = 500
+OTP_RESEND_COOLDOWN_SECONDS = 30   # a new code for the same address/purpose is refused inside this window
+OTP_MAX_PER_HOUR = 6               # codes per address per hour (every code can be a real e-mail)
+SESSION_IDLE_HOURS = 12
+SESSION_MAX_DAYS = 7
+EMAIL_PATTERN = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
 # =============================================================================
 # 1. MULTI-NATIONAL GRADING SCALES & DIAGNOSTICS
@@ -510,14 +517,16 @@ def parse_csv_to_students(csv_text: str) -> Tuple[List[Dict[str, Any]], List[str
     if len(headers) < 4:
         return [], ["CSV needs at least 4 columns: Student Name, Roll Number, Class, and 1+ Subject columns."]
 
-    subject_headers = headers[3:]
+    subject_headers = [h[:80] for h in headers[3:]]
+    if len(subject_headers) > MAX_SUBJECTS_PER_STUDENT:
+        return [], [f"CSV has {len(subject_headers)} subject columns; at most {MAX_SUBJECTS_PER_STUDENT} are supported."]
     for row_idx, row in enumerate(rows[1:], start=2):
         if len(students) >= MAX_CSV_STUDENTS:
             errors.append(f"Import stopped at {MAX_CSV_STUDENTS} students; remaining rows were ignored.")
             break
-        name = _csv_unprotect(row[0]) if len(row) > 0 else ""
-        roll = _csv_unprotect(row[1]) if len(row) > 1 else ""
-        cls_name = _csv_unprotect(row[2]) if len(row) > 2 else ""
+        name = _csv_unprotect(row[0])[:120] if len(row) > 0 else ""
+        roll = _csv_unprotect(row[1])[:40] if len(row) > 1 else ""
+        cls_name = _csv_unprotect(row[2])[:60] if len(row) > 2 else ""
         if not name:
             errors.append(f"Row {row_idx}: Skipped empty student name.")
             continue
@@ -770,7 +779,7 @@ def evaluate_password_strength(password: str) -> Dict[str, Any]:
 
     labels = {0: ("Too Weak", "#ef4444"), 1: ("Weak", "#ef4444"), 2: ("Fair", "#f59e0b"), 3: ("Good", "#3b82f6"), 4: ("Strong", "#10b981")}
     label, color = labels.get(score, ("Weak", "#ef4444"))
-    return {"score": score, "label": label, "color": color, "is_valid": len(password) >= 8 and score >= 2}
+    return {"score": score, "label": label, "color": color, "is_valid": 8 <= len(password) <= MAX_PASSWORD_LENGTH and score >= 2}
 
 
 def build_reset_email_html(recipient_name: str, verification_code: str, purpose: str, expiry_minutes: int = 15) -> str:
@@ -849,7 +858,8 @@ class GradeAppBackend:
                     is_verified INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     failed_attempts INTEGER NOT NULL DEFAULT 0,
-                    locked_until TEXT
+                    locked_until TEXT,
+                    email_proven INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS otps (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -858,7 +868,16 @@ class GradeAppBackend:
                     code TEXT NOT NULL,
                     expires_at TEXT NOT NULL,
                     used INTEGER NOT NULL DEFAULT 0,
-                    attempts INTEGER NOT NULL DEFAULT 0
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT,
+                    delivered_externally INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    user_email TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    last_seen TEXT NOT NULL,
+                    expires_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS sandboxes (
                     user_email TEXT PRIMARY KEY,
@@ -910,8 +929,8 @@ class GradeAppBackend:
     def _migrate_schema(conn: sqlite3.Connection) -> None:
         """Adds columns introduced after the first release to databases created by older builds."""
         wanted = {
-            "users": [("failed_attempts", "INTEGER NOT NULL DEFAULT 0"), ("locked_until", "TEXT")],
-            "otps": [("attempts", "INTEGER NOT NULL DEFAULT 0")],
+            "users": [("failed_attempts", "INTEGER NOT NULL DEFAULT 0"), ("locked_until", "TEXT"), ("email_proven", "INTEGER NOT NULL DEFAULT 0")],
+            "otps": [("attempts", "INTEGER NOT NULL DEFAULT 0"), ("created_at", "TEXT"), ("delivered_externally", "INTEGER NOT NULL DEFAULT 0")],
             "sent_emails": [("external", "INTEGER NOT NULL DEFAULT 0")],
             "gateway_config": [
                 ("smtp_host", "TEXT DEFAULT ''"),
@@ -1326,6 +1345,10 @@ class GradeAppBackend:
                 "INSERT INTO sent_emails (id, recipient_email, subject, verification_code, provider, status, html_body, external, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (msg_id, recipient_email.lower(), stored_subject, stored_code, provider, delivery_status, stored_body, 0 if retain else 1, now),
             )
+            if external_sent:
+                # proof that whoever enters this code can read the mailbox (see email_proven / is_superadmin)
+                conn.execute("UPDATE otps SET delivered_externally = 1 WHERE email = ? AND code = ? AND used = 0", (recipient_email.lower(), code))
+            self._prune(conn)
         return {
             "success": True,
             "message_id": msg_id,
@@ -1383,7 +1406,9 @@ class GradeAppBackend:
     @staticmethod
     def _public_user(row: sqlite3.Row) -> Dict[str, Any]:
         hidden = ("password_hash", "salt", "failed_attempts", "locked_until")
-        return {k: row[k] for k in row.keys() if k not in hidden}
+        user = {k: row[k] for k in row.keys() if k not in hidden}
+        user["email_proven"] = bool(user.get("email_proven"))
+        return user
 
     @staticmethod
     def _otp_response(email: str, code: str, delivery: Dict[str, Any]) -> Dict[str, Any]:
@@ -1396,20 +1421,61 @@ class GradeAppBackend:
             "delivery": delivery,
         }
 
+    @staticmethod
+    def _neutral_response(email: str) -> Dict[str, Any]:
+        """Same shape as a real send, returned for addresses that must not be revealed as (un)registered."""
+        return {
+            "success": True,
+            "requires_verification": True,
+            "email": email,
+            "otp_code": None,
+            "delivery": {"success": True, "external_sent": False, "generic": True, "provider": None, "error": None, "warning": None},
+        }
+
+    @staticmethod
+    def _prune(conn: sqlite3.Connection) -> None:
+        """Keeps the tables small: expired codes, old demo-inbox mail and dead sessions are removed."""
+        now = datetime.now(timezone.utc)
+        conn.execute("DELETE FROM otps WHERE expires_at < ?", ((now - timedelta(days=1)).isoformat(),))
+        conn.execute("DELETE FROM sent_emails WHERE created_at < ?", ((now - timedelta(days=7)).isoformat(),))
+        conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now.isoformat(),))
+
+    @staticmethod
+    def _send_limit_message(conn: sqlite3.Connection, email: str, purpose: str) -> Optional[str]:
+        """Why another code must not be sent right now (cooldown or hourly cap), else None."""
+        now = datetime.now(timezone.utc)
+        last = conn.execute("SELECT created_at FROM otps WHERE email = ? AND purpose = ? AND created_at IS NOT NULL ORDER BY id DESC LIMIT 1", (email, purpose)).fetchone()
+        if last:
+            age = (now - datetime.fromisoformat(last["created_at"])).total_seconds()
+            if age < OTP_RESEND_COOLDOWN_SECONDS:
+                wait = int(OTP_RESEND_COOLDOWN_SECONDS - age) + 1
+                return f"A code was sent a moment ago. Check your inbox (and spam folder), or wait {wait} seconds to request another."
+        recent = conn.execute("SELECT COUNT(*) FROM otps WHERE email = ? AND created_at > ?", (email, (now - timedelta(hours=1)).isoformat())).fetchone()[0]
+        if recent >= OTP_MAX_PER_HOUR:
+            return "Too many codes were requested for this address. Please try again in an hour."
+        return None
+
+    @staticmethod
+    def _note_attempt(conn: sqlite3.Connection, email: str, purpose: str) -> None:
+        """Counts a request for an address with no account, so it is throttled exactly like a real one."""
+        stamp = datetime.now(timezone.utc).isoformat()
+        conn.execute("INSERT INTO otps (email, purpose, code, expires_at, used, attempts, created_at) VALUES (?, ?, '', ?, 1, 0, ?)", (email, purpose, stamp, stamp))
+
     def _issue_otp(self, conn: sqlite3.Connection, email: str, purpose: str) -> str:
         """Creates a fresh 6-digit code and revokes any older unused code for the same purpose."""
         conn.execute("UPDATE otps SET used = 1 WHERE email = ? AND purpose = ? AND used = 0", (email, purpose))
         code = f"{secrets.randbelow(900000) + 100000}"
-        expires_at = (datetime.now(timezone.utc) + timedelta(minutes=OTP_TTL_MINUTES)).isoformat()
+        now = datetime.now(timezone.utc)
         conn.execute(
-            "INSERT INTO otps (email, purpose, code, expires_at, used, attempts) VALUES (?, ?, ?, ?, 0, 0)",
-            (email, purpose, code, expires_at),
+            "INSERT INTO otps (email, purpose, code, expires_at, used, attempts, created_at) VALUES (?, ?, ?, ?, 0, 0, ?)",
+            (email, purpose, code, (now + timedelta(minutes=OTP_TTL_MINUTES)).isoformat(), now.isoformat()),
         )
+        self._prune(conn)
         return code
 
     @staticmethod
-    def _check_otp(conn: sqlite3.Connection, email: str, purpose: str, code: str) -> Optional[str]:
-        """Validates and spends a code. Returns an error message, or None on success.
+    def _check_otp(conn: sqlite3.Connection, email: str, purpose: str, code: str) -> Tuple[Optional[str], bool]:
+        """Validates and spends a code. Returns (error message or None, True if that code was really e-mailed).
 
         Wrong guesses are counted and the code is revoked after MAX_OTP_ATTEMPTS.
         """
@@ -1418,27 +1484,102 @@ class GradeAppBackend:
             (email, purpose),
         ).fetchone()
         if not otp:
-            return "No active verification code found. Request a new code."
+            return "No active verification code found. Request a new code.", False
         if datetime.now(timezone.utc) > datetime.fromisoformat(otp["expires_at"]):
-            return "Verification code expired. Request a new code."
+            return "Verification code expired. Request a new code.", False
         if not hmac.compare_digest(otp["code"].encode("utf-8"), (code or "").strip().encode("utf-8")):
             attempts = (otp["attempts"] or 0) + 1
             if attempts >= MAX_OTP_ATTEMPTS:
                 conn.execute("UPDATE otps SET attempts = ?, used = 1 WHERE id = ?", (attempts, otp["id"]))
-                return "Too many incorrect attempts. Request a new code."
+                return "Too many incorrect attempts. Request a new code.", False
             conn.execute("UPDATE otps SET attempts = ? WHERE id = ?", (attempts, otp["id"]))
-            return f"Incorrect 6-digit verification code ({MAX_OTP_ATTEMPTS - attempts} attempt(s) left)."
+            return f"Incorrect 6-digit verification code ({MAX_OTP_ATTEMPTS - attempts} attempt(s) left).", False
         conn.execute("UPDATE otps SET used = 1 WHERE id = ?", (otp["id"],))
-        return None
+        return None, bool(otp["delivered_externally"])
+
+    # -------------------------------------------------------------------------
+    # Persistent sign-in (survives a browser refresh) and administrator rights
+    # -------------------------------------------------------------------------
+
+    @staticmethod
+    def _token_hash(token: str) -> str:
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    def create_session(self, email: str) -> str:
+        """Server-side session; only a hash of the returned token is stored."""
+        token = secrets.token_urlsafe(32)
+        now = datetime.now(timezone.utc)
+        with self._connect() as conn:
+            self._prune(conn)
+            conn.execute(
+                "INSERT INTO sessions (token_hash, user_email, created_at, last_seen, expires_at) VALUES (?, ?, ?, ?, ?)",
+                (self._token_hash(token), (email or "").strip().lower(), now.isoformat(), now.isoformat(), (now + timedelta(days=SESSION_MAX_DAYS)).isoformat()),
+            )
+        return token
+
+    def resume_session(self, token: str) -> Optional[Dict[str, Any]]:
+        """The signed-in user for a session token, or None if it is unknown, expired, idle too long or revoked."""
+        if not token or len(token) > 200:
+            return None
+        digest = self._token_hash(token)
+        now = datetime.now(timezone.utc)
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM sessions WHERE token_hash = ?", (digest,)).fetchone()
+            if not row:
+                return None
+            idle = now - datetime.fromisoformat(row["last_seen"])
+            if now > datetime.fromisoformat(row["expires_at"]) or idle > timedelta(hours=SESSION_IDLE_HOURS):
+                conn.execute("DELETE FROM sessions WHERE token_hash = ?", (digest,))
+                return None
+            user = conn.execute("SELECT * FROM users WHERE email = ?", (row["user_email"],)).fetchone()
+            if not user or not user["is_verified"]:
+                conn.execute("DELETE FROM sessions WHERE token_hash = ?", (digest,))
+                return None
+            if idle > timedelta(minutes=5):
+                conn.execute("UPDATE sessions SET last_seen = ? WHERE token_hash = ?", (now.isoformat(), digest))
+            return self._public_user(user)
+
+    def end_session(self, token: str) -> None:
+        if token:
+            with self._connect() as conn:
+                conn.execute("DELETE FROM sessions WHERE token_hash = ?", (self._token_hash(token),))
+
+    def end_all_sessions(self, email: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM sessions WHERE user_email = ?", ((email or "").strip().lower(),))
+
+    def superadmin_emails(self) -> set:
+        return {item.strip().lower() for item in self._setting("APEX_SUPERADMINS").split(",") if item.strip()}
+
+    def is_superadmin(self, email: str) -> bool:
+        """Listed in APEX_SUPERADMINS AND has proven the mailbox by entering a code that was really e-mailed.
+
+        Without the second condition anyone could register a listed address first (demo mode shows codes on
+        screen) and gain control of the server-wide e-mail settings.
+        """
+        norm = (email or "").strip().lower()
+        if norm not in self.superadmin_emails():
+            return False
+        with self._connect() as conn:
+            row = conn.execute("SELECT is_verified, email_proven FROM users WHERE email = ?", (norm,)).fetchone()
+        return bool(row and row["is_verified"] and row["email_proven"])
+
+    # -------------------------------------------------------------------------
+    # Authentication
+    # -------------------------------------------------------------------------
 
     def sign_in(self, email: str, password: str) -> Dict[str, Any]:
         norm_email = (email or "").strip().lower()
         if not norm_email or not password:
             return {"success": False, "message": "Email and password are required."}
+        invalid = {"success": False, "message": "Invalid email or password."}
+        if len(norm_email) > 254 or len(password) > 1024:
+            return invalid
         with self._connect() as conn:
             user = conn.execute("SELECT * FROM users WHERE email = ?", (norm_email,)).fetchone()
             if not user:
-                return {"success": False, "message": "No account found with that email address."}
+                hash_password(password, "s_decoy_not_a_user")  # same cost as a real check: no timing tell
+                return invalid  # identical wording whether or not the address is registered
 
             now = datetime.now(timezone.utc)
             if user["locked_until"]:
@@ -1463,7 +1604,7 @@ class GradeAppBackend:
                         "message": f"Too many failed attempts. Account locked for {LOGIN_LOCK_MINUTES} minutes.",
                     }
                 conn.execute("UPDATE users SET failed_attempts = ? WHERE id = ?", (failed, user["id"]))
-                return {"success": False, "message": "Invalid password. Please verify or use Forgot Password."}
+                return invalid
 
             if user["failed_attempts"] or user["locked_until"]:
                 conn.execute("UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE id = ?", (user["id"],))
@@ -1476,36 +1617,48 @@ class GradeAppBackend:
         norm_email = (email or "").strip().lower()
         if len(clean_name) < 2:
             return {"success": False, "message": "Full name must be at least 2 characters."}
-        if len(norm_email) > 254 or not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", norm_email):
+        if len(clean_name) > 120:
+            return {"success": False, "message": "Full name must be at most 120 characters."}
+        if len(norm_email) > 254 or not EMAIL_PATTERN.match(norm_email):
             return {"success": False, "message": "Please provide a valid email address."}
         pw_check = evaluate_password_strength(password or "")
         if not pw_check["is_valid"]:
-            return {"success": False, "message": "Password must be at least 8 characters with Fair+ complexity."}
+            return {"success": False, "message": f"Password must be 8-{MAX_PASSWORD_LENGTH} characters and mix letters with a number, symbol or capital."}
 
         blocked = self._email_blocked()
         if blocked:
             return blocked
         role_clean = role if role in ("student", "faculty", "admin") else "student"
         role_label = {"faculty": "Faculty / Teacher", "admin": "School Administrator"}.get(role_clean, "Student Candidate")
-        inst = (institution or "").strip() or "Apex International Academy"
+        inst = ((institution or "").strip() or "Apex International Academy")[:120]
+        roll = (roll_no or "").strip()[:40]
         uid = f"usr_{secrets.token_hex(5)}"
         salt = f"s_{secrets.token_hex(6)}"
         pw_hash = hash_password(password, salt)
         now = datetime.now(timezone.utc).isoformat()
 
         with self._connect() as conn:
-            if conn.execute("SELECT id FROM users WHERE email = ?", (norm_email,)).fetchone():
+            existing = conn.execute("SELECT is_verified FROM users WHERE email = ?", (norm_email,)).fetchone()
+            if existing and existing["is_verified"]:
                 return {"success": False, "message": "An account with this email already exists."}
+            limit = self._send_limit_message(conn, norm_email, "signup")
+            if limit:
+                return {"success": False, "throttled": True, "message": limit}
+            if existing:
+                # A registered-but-never-verified address is not "taken": whoever can read that inbox wins.
+                # (Otherwise anyone could squat on another person's address.)
+                conn.execute("DELETE FROM users WHERE email = ?", (norm_email,))
+                conn.execute("DELETE FROM sessions WHERE user_email = ?", (norm_email,))
             conn.execute(
                 """
                 INSERT INTO users (id, name, email, role, role_label, institution, roll_no, salt, password_hash, is_verified, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
                 """,
-                (uid, clean_name, norm_email, role_clean, role_label, inst, (roll_no or "").strip() or None, salt, pw_hash, now),
+                (uid, clean_name, norm_email, role_clean, role_label, inst, roll or None, salt, pw_hash, now),
             )
             self._provision_initial_sandbox(
                 conn,
-                {"id": uid, "name": clean_name, "email": norm_email, "role": role_clean, "institution": inst, "roll_no": (roll_no or "").strip()},
+                {"id": uid, "name": clean_name, "email": norm_email, "role": role_clean, "institution": inst, "roll_no": roll},
             )
             otp_code = self._issue_otp(conn, norm_email, "signup")
 
@@ -1513,17 +1666,19 @@ class GradeAppBackend:
         return self._otp_response(norm_email, otp_code, delivery)
 
     def resend_signup_otp(self, email: str) -> Dict[str, Any]:
-        """Issues a fresh sign-up code for an account that has not verified its email yet."""
+        """Issues a fresh sign-up code. Unknown and already-verified addresses get the same neutral answer."""
         blocked = self._email_blocked()
         if blocked:
             return blocked
         norm_email = (email or "").strip().lower()
         with self._connect() as conn:
+            limit = self._send_limit_message(conn, norm_email, "signup")
+            if limit:
+                return {"success": False, "throttled": True, "message": limit}
             user = conn.execute("SELECT * FROM users WHERE email = ?", (norm_email,)).fetchone()
-            if not user:
-                return {"success": False, "message": "No account found with that email address."}
-            if user["is_verified"]:
-                return {"success": False, "message": "This account is already verified. Please sign in."}
+            if not user or user["is_verified"]:
+                self._note_attempt(conn, norm_email, "signup")
+                return self._neutral_response(norm_email)
             otp_code = self._issue_otp(conn, norm_email, "signup")
             user_name = user["name"]
         delivery = self.send_verification_email(norm_email, user_name, otp_code, purpose="signup")
@@ -1532,24 +1687,32 @@ class GradeAppBackend:
     def verify_signup_otp(self, email: str, code: str) -> Dict[str, Any]:
         norm_email = (email or "").strip().lower()
         with self._connect() as conn:
-            error = self._check_otp(conn, norm_email, "signup", code)
+            error, proven = self._check_otp(conn, norm_email, "signup", code)
             if error:
                 return {"success": False, "message": error}
-            conn.execute("UPDATE users SET is_verified = 1 WHERE email = ?", (norm_email,))
+            conn.execute("UPDATE users SET is_verified = 1, email_proven = CASE WHEN ? THEN 1 ELSE email_proven END WHERE email = ?", (1 if proven else 0, norm_email))
             user = conn.execute("SELECT * FROM users WHERE email = ?", (norm_email,)).fetchone()
             if not user:
-                return {"success": False, "message": "Account not found."}
+                return {"success": False, "message": "No active verification code found. Request a new code."}
             return {"success": True, "user": self._public_user(user)}
 
     def request_password_reset(self, email: str) -> Dict[str, Any]:
+        """Sends a reset code. Registered and unregistered addresses get the same answer, so this cannot be
+        used to find out who has an account."""
         blocked = self._email_blocked()
         if blocked:
             return blocked
         norm_email = (email or "").strip().lower()
+        if len(norm_email) > 254 or not EMAIL_PATTERN.match(norm_email):
+            return {"success": False, "message": "Please provide a valid email address."}
         with self._connect() as conn:
+            limit = self._send_limit_message(conn, norm_email, "reset")
+            if limit:
+                return {"success": False, "throttled": True, "message": limit}
             user = conn.execute("SELECT * FROM users WHERE email = ?", (norm_email,)).fetchone()
             if not user:
-                return {"success": False, "message": "No registered account found for that email address."}
+                self._note_attempt(conn, norm_email, "reset")
+                return self._neutral_response(norm_email)
             otp_code = self._issue_otp(conn, norm_email, "reset")
             user_name = user["name"]
 
@@ -1560,20 +1723,20 @@ class GradeAppBackend:
         norm_email = (email or "").strip().lower()
         pw_check = evaluate_password_strength(new_password or "")
         if not pw_check["is_valid"]:
-            return {"success": False, "message": "New password must be >= 8 chars with Fair+ complexity."}
+            return {"success": False, "message": f"New password must be 8-{MAX_PASSWORD_LENGTH} characters and mix letters with a number, symbol or capital."}
 
         with self._connect() as conn:
-            if not conn.execute("SELECT id FROM users WHERE email = ?", (norm_email,)).fetchone():
-                return {"success": False, "message": "No registered account found for that email address."}
-            error = self._check_otp(conn, norm_email, "reset", code)
+            error, proven = self._check_otp(conn, norm_email, "reset", code)
             if error:
                 return {"success": False, "message": error}
             new_salt = f"s_{secrets.token_hex(6)}"
             new_hash = hash_password(new_password, new_salt)
             conn.execute(
-                "UPDATE users SET salt = ?, password_hash = ?, is_verified = 1, failed_attempts = 0, locked_until = NULL WHERE email = ?",
-                (new_salt, new_hash, norm_email),
+                "UPDATE users SET salt = ?, password_hash = ?, is_verified = 1, failed_attempts = 0, locked_until = NULL, "
+                "email_proven = CASE WHEN ? THEN 1 ELSE email_proven END WHERE email = ?",
+                (new_salt, new_hash, 1 if proven else 0, norm_email),
             )
+            conn.execute("DELETE FROM sessions WHERE user_email = ?", (norm_email,))  # old logins end with the old password
         return {"success": True, "message": "Password reset successfully."}
 
     # -------------------------------------------------------------------------
@@ -1619,6 +1782,8 @@ class GradeAppBackend:
         tid = f"tsk_{secrets.token_hex(5)}"
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
+            if conn.execute("SELECT COUNT(*) FROM tasks WHERE user_email = ?", (user_email.lower(),)).fetchone()[0] >= MAX_TASKS_PER_USER:
+                raise ValueError(f"You already have {MAX_TASKS_PER_USER} tasks. Delete some before adding more.")
             conn.execute(
                 "INSERT INTO tasks (id, user_email, title, subject, priority, due_date, completed, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
                 (tid, user_email.lower(), clean_title, clean_subject, priority, due_date, now),
