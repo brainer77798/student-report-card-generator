@@ -1,0 +1,22 @@
+{
+  "name": "student-grade-report-card-generator",
+  "version": "1.1.0",
+  "description": "Student Grade & Report Card Generator with accounts, gradebook analytics and Strongest/Weakest Subject Analysis",
+  "main": "js/app.js",
+  "scripts": {
+    "start": "node server.js",
+    "test:js": "node test_grade_calculator.js",
+    "test:py": "node scripts/run-python.js test_grade_generator.py",
+    "test": "npm run test:js && npm run test:py",
+    "cli": "node scripts/run-python.js grade_generator.py",
+    "cli:demo": "node scripts/run-python.js grade_generator.py --demo"
+  },
+  "keywords": [
+    "grade-calculator",
+    "report-card-generator",
+    "student-evaluation",
+    "educational-ai"
+  ],
+  "author": "Antigravity Assistant",
+  "license": "MIT"
+}
