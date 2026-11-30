@@ -5,7 +5,7 @@ Three editions that share one set of grading rules:
 | Edition | Run it | Accounts | Data |
 |---|---|---|---|
 | **Web app** (`index.html`, `js/`) | `npm start`, then open http://localhost:3000 | **Cloud accounts** (Supabase Auth) and local accounts | the browser (`localStorage`) |
-| **Streamlit edition** (`streamlit_app.py`, `app_backend.py`) | `streamlit run streamlit_app.py` | its own accounts and e-mail codes | SQLite file |
+| **Streamlit edition** (`streamlit_app.py`, `app_backend.py`, `supabase_backend.py`) | `streamlit run streamlit_app.py` (or the hosted app) | the same Supabase accounts and e-mail codes as the web app | the Supabase project (one private row per account) |
 | **Command-line tool** (`grade_generator.py`) | `python grade_generator.py` (or `--demo`) | none | prints to the terminal |
 
 All three compute the same percentages, GPAs, grades, statuses, remarks, rankings and verification codes. The
@@ -105,7 +105,10 @@ js/calculator.js                   grading engine (JS)  |  js/storage.js  per-ac
 js/qrcode.js, js/sha256.js         QR encoder and SHA-256 (web)  |  js/validator.js, js/emailService.js
 server.js                          static server that serves only index.html, css/ and js/
 supabase/functions/delete-account/ Edge Function that deletes the caller's own account
-streamlit_app.py, app_backend.py   Streamlit edition (SQLite backend, e-mail gateway, reports)
+streamlit_app.py                   Streamlit edition (UI)
+app_backend.py                     grading engine, CSV and report-card rendering
+supabase_backend.py                accounts and workspaces (Supabase Auth and the workspaces table)
+supabase/schema.sql                the workspaces table with row-level security (run once)
 qr_encoder.py                      QR encoder (Python twin of js/qrcode.js)
 grade_generator.py                 command-line grading tool
 fake-supabase.js                   in-memory Supabase Auth stand-in for the tests
@@ -120,6 +123,9 @@ LEARNING_GUIDE.md                  how the code works, section by section
 - The web app's gradebooks are **local to each browser**. Cloud accounts do not sync grades between devices.
 - Roles (Faculty, Student, Administrator) are labels that shape the screens. They are not an access-control boundary.
 - Local accounts keep a PBKDF2 hash in the browser. Cloud passwords are stored by Supabase, never in the app.
-- The Streamlit edition is not connected to Supabase; it uses its own accounts and its own e-mail settings.
+- The Streamlit edition signs people in with the same Supabase project, and its session ends when the browser tab is
+  refreshed (no cookie is stored): sign in again. Accounts created in the old SQLite-based Streamlit edition were not
+  migrated; they were kept in a temporary folder that Streamlit Cloud erases on restart.
+- The Streamlit edition needs `supabase/schema.sql` run once in the Supabase SQL Editor before it can save anything.
 - E-mail delivery is only as good as your Supabase and Resend setup. The automated tests never send e-mail.
 - Licence: MIT (see `package.json`).

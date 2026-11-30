@@ -9,7 +9,7 @@
     "test:py": "node scripts/run-python.js -m unittest test_grade_generator",
     "test": "npm run test:js && npm run test:py",
     "test:ui": "node test_web_ui.js",
-    "test:app": "node scripts/run-python.js -m unittest test_app_backend test_streamlit_app test_qr_encoder",
+    "test:app": "node scripts/run-python.js -m unittest test_app_backend test_streamlit_app test_supabase_backend test_qr_encoder",
     "test:all": "npm test && npm run test:ui && npm run test:app",
     "streamlit": "node scripts/run-python.js -m streamlit run streamlit_app.py",
     "cli": "node scripts/run-python.js grade_generator.py",

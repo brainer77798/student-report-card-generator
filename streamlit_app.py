@@ -4,8 +4,8 @@ Apex Grade Studio & Official Report Card Suite - Streamlit edition.
 Run locally:   streamlit run streamlit_app.py
 Deploy:        Streamlit Community Cloud -> main file `streamlit_app.py` (see README.md)
 
-All business logic lives in app_backend.py (and is tested in test_app_backend.py); this file is the UI:
-sign-in / sign-up with e-mail OTP, role-aware navigation, student studio with Challenge diagnostics,
+Grading lives in app_backend.py; accounts and workspaces live in supabase_backend.py. This file is the UI:
+sign-in / sign-up with Supabase accounts and e-mail codes, role-aware navigation, student studio with Challenge diagnostics,
 class gradebook with cohort analytics, printable report cards, study tasks and admin settings.
 """
 
@@ -16,6 +16,7 @@ import json
 import math
 import re
 import secrets
+import time
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
@@ -25,6 +26,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 import app_backend as ab
+import supabase_backend as sbk
 
 st.set_page_config(page_title="Apex Grade Studio", page_icon="🎓", layout="wide")
 
@@ -41,7 +43,6 @@ PAGE_GRADEBOOK = "🏫 Class Gradebook"
 PAGE_CARD = "📜 Report Card"
 PAGE_TASKS = "✅ Study Tasks"
 PAGE_SETTINGS = "⚙️ Institution Settings"
-PAGE_GATEWAY = "📬 Email Gateway"
 
 ROLE_LABELS = {"student": "Student / Candidate", "faculty": "Faculty / Teacher", "admin": "School Administrator"}
 TEMPLATE_LABELS = {"ivy": "🏛️ Ivy Prestige", "modern": "🏢 Modern Executive", "stem": "🔬 STEM Apex"}
@@ -54,8 +55,8 @@ MAX_UPLOAD_BYTES = 1_000_000
 # =============================================================================
 
 @st.cache_resource(show_spinner=False)
-def get_backend() -> ab.GradeAppBackend:
-    return ab.GradeAppBackend()
+def get_cloud() -> sbk.CloudClient:
+    return sbk.CloudClient()
 
 
 def md(text: Any) -> str:
@@ -75,16 +76,18 @@ def show_flash() -> None:
 
 def init_state() -> None:
     defaults = {
-        "user": None,
-        "auth_step": "main",       # main | verify | reset
+        "user": None,               # the signed-in account (same as session["user"])
+        "session": None,            # Supabase session: tokens, expiry and the account
+        "auth_step": "main",        # main | verify | reset_code | reset_new
         "pending_email": "",
-        "last_delivery": None,
+        "resend_at": 0.0,           # epoch seconds before which a new code is not offered
+        "recovery_session": None,   # a verified reset: only used to choose the new password
         "class_data": None,
+        "tasks": [],
         "active_idx": 0,
         "editor_version": 0,
         "upload_nonce": 0,
         "nav": PAGE_STUDIO,
-        "session_token": None,
     }
     for key, value in defaults.items():
         st.session_state.setdefault(key, value)
@@ -102,8 +105,17 @@ def class_data() -> Dict[str, Any]:
     return st.session_state["class_data"]
 
 
+def workspace_payload() -> Dict[str, Any]:
+    return {"classData": class_data(), "tasks": st.session_state["tasks"], "preferences": {"theme": "light"}}
+
+
 def persist() -> None:
-    get_backend().save_user_sandbox(current_user()["email"], class_data())
+    """Saves the whole workspace (class and tasks) to the account's row in Supabase."""
+    try:
+        get_cloud().save_workspace(st.session_state["session"], workspace_payload())
+    except sbk.CloudError as err:
+        flash("error", err.message)
+        return
     st.session_state["saved_at"] = datetime.now().strftime("%H:%M:%S")
 
 
@@ -113,8 +125,6 @@ def pages_for(user: Dict[str, Any]) -> List[str]:
     pages = [PAGE_STUDIO, PAGE_GRADEBOOK, PAGE_CARD, PAGE_TASKS]
     if user["role"] == "admin":
         pages.append(PAGE_SETTINGS)
-    if get_backend().is_superadmin(user["email"]):
-        pages.append(PAGE_GATEWAY)
     return pages
 
 
@@ -125,58 +135,66 @@ def own_student_index(user: Dict[str, Any], data: Dict[str, Any]) -> int:
     return 0
 
 
-def log_in(user: Dict[str, Any], remember: bool = False, resumed_token: Optional[str] = None) -> None:
-    """Starts the user's workspace. With `remember`, a server-side session token is kept in the URL so a browser
-    refresh does not sign the user out (it is stored hashed; idle 12 h or 7 days in total ends it)."""
-    backend = get_backend()
-    data = backend.get_user_sandbox(user)
-    token = resumed_token or (backend.create_session(user["email"]) if remember else None)
-    if token:
-        st.query_params["s"] = token
+def start_cooldown(seconds: int = sbk.RESEND_COOLDOWN_SECONDS) -> None:
+    st.session_state["resend_at"] = time.time() + seconds
+
+
+def cooldown_left() -> int:
+    return max(0, int(st.session_state["resend_at"] - time.time()))
+
+
+def log_in(session: Dict[str, Any]) -> None:
+    """Loads the account's workspace (a brand-new account gets a blank one) and opens it."""
+    user = session["user"]
+    try:
+        workspace = get_cloud().load_workspace(session) or sbk.blank_workspace(user)
+    except sbk.CloudError as err:
+        flash("error", err.message)
+        return
+    data = workspace["classData"]
     st.session_state.update(
+        session=session,
         user=user,
         class_data=data,
+        tasks=list(workspace.get("tasks", [])),
         active_idx=own_student_index(user, data) if user["role"] == "student" else 0,
         editor_version=st.session_state["editor_version"] + 1,
         auth_step="main",
         pending_email="",
-        last_delivery=None,
+        recovery_session=None,
         nav=pages_for(user)[0],
-        session_token=token,
     )
-    if not resumed_token:
-        flash("success", f"Welcome, {md(user['name'])}! Your private workspace is loaded.")
+    flash("success", f"Welcome, {md(user['name'] or user['email'])}! Your private workspace is loaded.")
+
+
+def clear_state() -> None:
+    for key in list(st.session_state.keys()):
+        del st.session_state[key]
 
 
 def sign_out() -> None:
-    token = st.session_state.get("session_token")
-    if token:
-        get_backend().end_session(token)
-    for key in list(st.session_state.keys()):
-        del st.session_state[key]
-    st.query_params.clear()
+    session = st.session_state.get("session")
+    if session:
+        get_cloud().sign_out(session)
+    clear_state()
 
 
-def restore_session() -> None:
-    """A browser refresh creates a brand-new Streamlit session; the token in the URL brings the user back.
-    A token that was revoked (password reset, sign-out elsewhere), expired or belongs to a deleted account signs out."""
-    backend = get_backend()
-    token = st.session_state["session_token"]
-    if st.session_state["user"]:
-        if token and backend.resume_session(token) is None:
-            sign_out()
-            init_state()
-            flash("warning", "Your session has ended. Please sign in again.")
-        elif token and st.query_params.get("s") != token:
-            st.query_params["s"] = token
+def ensure_session() -> None:
+    """Refreshes the Supabase session before it expires. A session that can no longer be refreshed signs out."""
+    session = st.session_state.get("session")
+    if not session:
         return
-    candidate = st.query_params.get("s")
-    if candidate:
-        user = backend.resume_session(candidate)
-        if user:
-            log_in(user, resumed_token=candidate)
-        else:
-            st.query_params.clear()
+    try:
+        fresh = get_cloud().refresh_if_needed(session)
+    except sbk.CloudError:
+        clear_state()
+        init_state()
+        flash("warning", "Your session has ended. Please sign in again.")
+        return
+    if fresh is not session:
+        st.session_state["session"] = fresh
+        st.session_state["user"] = fresh["user"]
+
 
 
 def report_for(student: Dict[str, Any], tone: Optional[str] = None) -> Dict[str, Any]:
@@ -220,210 +238,195 @@ def style_figure(fig: go.Figure, height: int) -> go.Figure:
 # Delivery Center (demo inbox) - only ever shows the signed-in / pending user's own mail
 # =============================================================================
 
-def gateway_is_live() -> bool:
-    return get_backend().gateway_is_live()
-
-
-def render_delivery_center(email: str, expanded: bool = True) -> None:
-    messages = get_backend().get_sent_emails(email, limit=5)
-    if not messages:
-        return
-    with st.expander(f"📬 Delivery Center - demo inbox for {md(email)} ({len(messages)})", expanded=expanded):
-        st.caption("Demo mode: no e-mail provider is configured, so verification codes are delivered here instead of to a real inbox.")
-        for msg in messages:
-            stamp = msg["created_at"][:19].replace("T", " ")
-            st.markdown(f"**{md(msg['subject'])}**  \n{md(stamp)} UTC · {md(msg['provider'])} · {md(msg['status'])}")
-            st.code(msg["verification_code"], language=None)
-            # a checkbox, not a nested expander: Streamlit releases before 1.46 refuse expanders inside expanders
-            if st.checkbox("Preview e-mail", key=f"preview_{'open' if expanded else 'side'}_{msg['id']}"):
-                render_html(msg["html_body"], 430)
-
-
-# =============================================================================
-# Authentication screens
-# =============================================================================
-
 def password_meter(password: str) -> None:
     if password:
         strength = ab.evaluate_password_strength(password)
         st.progress(max(strength["score"], 1) / 4, text=f"Password strength: {strength['label']}")
 
 
-def start_verification(result: Dict[str, Any], step: str) -> None:
-    st.session_state.update(auth_step=step, pending_email=result["email"], last_delivery=result)
-
-
-def auth_sign_in() -> None:
-    backend = get_backend()
-    with st.form("signin_form"):
-        email = st.text_input("Email address", placeholder="you@school.edu", autocomplete="username", max_chars=254)
-        password = st.text_input("Password", type="password", autocomplete="current-password", max_chars=1024)
-        remember = st.checkbox("Keep me signed in on this browser", value=True, help="Stays signed in after a page refresh for up to 12 hours of inactivity (7 days in total). Untick on a shared computer.")
-        submitted = st.form_submit_button("Sign In", type="primary")
-    if submitted:
-        res = backend.sign_in(email, password)
-        if res["success"]:
-            log_in(res["user"], remember=remember)
-            st.rerun()
-        elif res.get("requires_verification"):
-            fresh = backend.resend_signup_otp(res["email"])
-            if fresh["success"]:
-                start_verification(fresh, "verify")
-            else:  # e.g. a code was sent moments ago: keep that one, do not send another
-                start_verification({"email": res["email"], "otp_code": None, "delivery": {"throttled": True, "message": fresh.get("message")}}, "verify")
-            st.rerun()
-        else:
-            st.error(res["message"])
-
-    if ab.demo_accounts_enabled():
-        st.markdown("**Instant demo access** (password `Password123!`)")
-        cols = st.columns(3)
-        for col, (label, demo_email) in zip(cols, (("👨‍🏫 Faculty", "teacher@apex.edu"), ("🎓 Student", "student@apex.edu"), ("🏛️ Admin", "admin@apex.edu"))):
-            if col.button(label, key=f"demo_{demo_email}"):
-                res = backend.sign_in(demo_email, "Password123!")
-                if res["success"]:
-                    log_in(res["user"], remember=True)
-                    st.rerun()
-                st.error(res["message"])
-
-
-def auth_sign_up() -> None:
-    backend = get_backend()
-    name = st.text_input("Full name", key="su_name", max_chars=120, autocomplete="name")
-    email = st.text_input("Email address", key="su_email", max_chars=254, autocomplete="email")
-    role = st.selectbox("Account type", list(ROLE_LABELS), format_func=ROLE_LABELS.get, key="su_role")
-    institution = st.text_input("Institution", value="Apex International Academy", key="su_inst", max_chars=120)
-    roll_no = st.text_input("Roll / student ID (students)", key="su_roll", max_chars=40) if role == "student" else ""
-    password = st.text_input("Password (8+ characters, mix letters, numbers or symbols)", type="password", key="su_pw", autocomplete="new-password", max_chars=ab.MAX_PASSWORD_LENGTH)
-    password_meter(password)
-    if st.button("Create account", type="primary", key="su_submit"):
-        res = backend.sign_up(name, email, password, role=role, institution=institution, roll_no=roll_no)
-        if res["success"]:
-            start_verification(res, "verify")
-            st.rerun()
-        else:
-            st.error(res["message"])
-
-
-def auth_forgot() -> None:
-    with st.form("forgot_form"):
-        email = st.text_input("Registered email address", autocomplete="username", max_chars=254)
-        submitted = st.form_submit_button("Send reset code", type="primary")
-    if submitted:
-        res = get_backend().request_password_reset(email)
-        if res["success"]:
-            start_verification(res, "reset")
-            st.rerun()
-        else:
-            st.error(res["message"])
-
-
-def delivery_notice() -> None:
-    """Says exactly what happened to the code: e-mailed, failed (with the provider's reason) or demo mode."""
-    result = st.session_state.get("last_delivery") or {}
-    delivery = result.get("delivery") or {}
-    email = md(st.session_state["pending_email"])
-    resetting = st.session_state["auth_step"] == "reset"
-    if delivery.get("throttled"):
-        st.info(md(delivery.get("message") or "A code was sent a moment ago. Check your inbox and spam folder, or request a new one shortly."))
-    elif delivery.get("generic") or (resetting and delivery.get("external_sent")):
-        # identical wording whether or not the address has an account, so this screen cannot be used to find out
-        st.info(f"If an account exists for {email}, a 6-digit code has been sent. Check your inbox and spam folder; it expires in {ab.OTP_TTL_MINUTES} minutes.")
-    elif delivery.get("external_sent"):
-        label = ab.PROVIDER_LABELS.get(delivery.get("provider"), "your e-mail provider")
-        st.success(f"✉️ A 6-digit code was emailed to {email} via {label}. Check your inbox and spam folder; it expires in {ab.OTP_TTL_MINUTES} minutes.")
-    elif delivery.get("error") or (ab.require_real_email() and delivery):
-        st.error(f"The code could NOT be emailed to {email}. {md(delivery.get('error') or ab.EMAIL_NOT_CONFIGURED)}")
-        if not ab.require_real_email():
-            st.info("So you are not locked out, the code was placed in the demo Delivery Center below. Ask the site administrator to fix the e-mail settings.")
-    elif delivery:
-        st.info("Demo mode: this server has no e-mail provider configured, so NO email was sent. Your code is in the Delivery Center below.")
-
-
-def auth_verify() -> None:
-    backend = get_backend()
-    email = st.session_state["pending_email"]
-    st.subheader("Verify your email address")
-    delivery_notice()
-    with st.form("verify_form"):
-        code = st.text_input("6-digit verification code", max_chars=6)
-        submitted = st.form_submit_button("Verify", type="primary")
-    if submitted:
-        res = backend.verify_signup_otp(email, code)
-        if res["success"]:
-            st.session_state.update(auth_step="main", pending_email="", last_delivery=None)
-            flash("success", "Email verified! You can now sign in.")
-            st.rerun()
-        else:
-            st.error(res["message"])
-    left, right = st.columns(2)
-    if left.button("Send a new code"):
-        res = backend.resend_signup_otp(email)
-        if res["success"]:
-            st.session_state["last_delivery"] = res
-            st.rerun()
-        st.error(res["message"])
-    if right.button("Back to sign in"):
-        st.session_state.update(auth_step="main", pending_email="", last_delivery=None)
-        st.rerun()
-    render_delivery_center(email)
-
-
-def auth_reset() -> None:
-    backend = get_backend()
-    email = st.session_state["pending_email"]
-    st.subheader("Reset your password")
-    delivery_notice()
-    code = st.text_input("6-digit reset code", max_chars=6, key="rs_code")
-    new_pw = st.text_input("New password", type="password", key="rs_pw", autocomplete="new-password", max_chars=ab.MAX_PASSWORD_LENGTH)
-    password_meter(new_pw)
-    confirm = st.text_input("Confirm new password", type="password", key="rs_pw2", autocomplete="new-password", max_chars=ab.MAX_PASSWORD_LENGTH)
-    if st.button("Update password", type="primary"):
-        if new_pw != confirm:
-            st.error("The two passwords do not match.")
-        else:
-            res = backend.reset_password(email, code, new_pw)
-            if res["success"]:
-                st.session_state.update(auth_step="main", pending_email="", last_delivery=None)
-                flash("success", "Password updated. Please sign in with your new password.")
-                st.rerun()
-            st.error(res["message"])
-    if st.button("Back to sign in"):
-        st.session_state.update(auth_step="main", pending_email="", last_delivery=None)
-        st.rerun()
-    render_delivery_center(email)
+def start_verification(email: str, step: str) -> None:
+    st.session_state.update(auth_step=step, pending_email=email)
+    start_cooldown()
 
 
 def auth_screen() -> None:
     st.title("🎓 Apex Grade Studio")
     st.caption("Grades, class analytics and official report cards with strongest / weakest subject diagnostics.")
     show_flash()
-    if not gateway_is_live():
-        if ab.require_real_email():
-            st.warning(f"{ab.EMAIL_NOT_CONFIGURED} Account creation and password reset are disabled until a provider is configured.")
-        else:
-            st.info(
-                "Demo mode: this server has no e-mail provider configured, so **no email is ever sent**; verification and reset codes appear in an in-app "
-                "Delivery Center instead. The server administrator can enable real e-mail (SMTP, Resend or EmailJS), see the README."
-            )
+    client = get_cloud()
+    if client.problem:
+        st.error(f"Accounts are not set up correctly: {client.problem}")
+        return
     step = st.session_state["auth_step"]
     if step == "verify":
         auth_verify()
-    elif step == "reset":
-        auth_reset()
-    else:
-        tab_in, tab_up, tab_forgot = st.tabs(["Sign In", "Create Account", "Forgot Password"])
-        with tab_in:
-            auth_sign_in()
-        with tab_up:
-            auth_sign_up()
-        with tab_forgot:
-            auth_forgot()
+        return
+    if step == "reset_code":
+        auth_reset_code()
+        return
+    if step == "reset_new":
+        auth_reset_new()
+        return
+    tab_in, tab_up, tab_forgot = st.tabs(["Sign In", "Create Account", "Forgot Password"])
+    with tab_in:
+        auth_sign_in()
+    with tab_up:
+        auth_sign_up()
+    with tab_forgot:
+        auth_forgot()
 
 
-# =============================================================================
-# Shared widgets
-# =============================================================================
+def auth_sign_in() -> None:
+    with st.form("signin_form"):
+        email = st.text_input("Email address", placeholder="you@school.edu", max_chars=254, key="si_email")
+        password = st.text_input("Password", type="password", max_chars=1024, key="si_password")
+        submitted = st.form_submit_button("Sign In", type="primary")
+    if submitted:
+        try:
+            session = get_cloud().sign_in(email, password)
+        except sbk.CloudError as err:
+            if err.needs_code:
+                start_verification(get_cloud().normalize_email(email), "verify")
+                st.rerun()
+            st.error(err.message)
+            return
+        log_in(session)
+        st.rerun()
+
+
+def auth_sign_up() -> None:
+    with st.form("signup_form"):
+        name = st.text_input("Full name", max_chars=120, key="su_name")
+        email = st.text_input("Email address", placeholder="you@school.edu", max_chars=254, key="su_email")
+        role = st.selectbox("Account type", ["faculty", "student", "admin"], format_func=lambda r: ROLE_LABELS[r], key="su_role")
+        roll = st.text_input("Roll / candidate ID (students)", max_chars=40, key="su_roll")
+        institution = st.text_input("Institution", value=sbk.DEFAULT_INSTITUTION, max_chars=120, key="su_inst")
+        password = st.text_input("Password (8+ characters, a letter and a number)", type="password", max_chars=128, key="su_pw")
+        confirm = st.text_input("Confirm password", type="password", max_chars=128, key="su_pw2")
+        submitted = st.form_submit_button("Create Account", type="primary")
+    if submitted:
+        if password != confirm:
+            st.error("The two passwords do not match.")
+            return
+        try:
+            result = get_cloud().sign_up(name, email, password, role=role, institution=institution, roll_no=roll)
+        except sbk.CloudError as err:
+            st.error(err.message)
+            return
+        if result["session"]:  # confirmation switched off in Supabase
+            log_in(result["session"])
+            st.rerun()
+        start_verification(result["email"], "verify")
+        st.rerun()
+
+
+def auth_verify() -> None:
+    email = st.session_state["pending_email"]
+    st.subheader("Confirm your email address")
+    st.info(f"We e-mailed a {sbk.OTP_LENGTH}-digit code to {md(email)}. Enter it below. Check your spam folder if it does not arrive.")
+    with st.form("verify_form"):
+        code = st.text_input(f"{sbk.OTP_LENGTH}-digit code", max_chars=sbk.OTP_LENGTH, key="verify_code")
+        submitted = st.form_submit_button("Confirm", type="primary")
+    if submitted:
+        try:
+            session = get_cloud().verify_signup(email, code)
+        except sbk.CloudError as err:
+            st.error(err.message)
+            return
+        log_in(session)
+        st.rerun()
+    left = cooldown_left()
+    resend_col, back_col = st.columns(2)
+    if resend_col.button(f"Send a new code{f' ({left}s)' if left else ''}", disabled=left > 0):
+        try:
+            get_cloud().resend_signup(email)
+        except sbk.CloudError as err:
+            st.error(err.message)
+        else:
+            start_cooldown()
+            flash("success", "A new code was sent. The previous code no longer works.")
+            st.rerun()
+    if back_col.button("Back to sign in"):
+        st.session_state.update(auth_step="main", pending_email="")
+        st.rerun()
+
+
+def auth_forgot() -> None:
+    st.caption("Step 1 of 3: enter the email address of your account. The next message is the same whether or not the address has an account.")
+    with st.form("forgot_form"):
+        email = st.text_input("Email address", placeholder="you@school.edu", max_chars=254, key="forgot_email")
+        submitted = st.form_submit_button("Send verification code", type="primary")
+    if submitted:
+        try:
+            get_cloud().request_reset(email)
+        except sbk.CloudError as err:
+            st.error(err.message)
+            return
+        st.session_state.update(auth_step="reset_code", pending_email=get_cloud().normalize_email(email))
+        start_cooldown()
+        st.rerun()
+
+
+def auth_reset_code() -> None:
+    email = st.session_state["pending_email"]
+    st.subheader("Step 2 of 3: enter your code")
+    st.info(f"{sbk.GENERIC_RESET_MESSAGE} Enter the {sbk.OTP_LENGTH}-digit code sent to {md(email)}.")
+    with st.form("reset_code_form"):
+        code = st.text_input(f"{sbk.OTP_LENGTH}-digit code", max_chars=sbk.OTP_LENGTH, key="reset_code_input")
+        submitted = st.form_submit_button("Check code", type="primary")
+    if submitted:
+        try:
+            session = get_cloud().verify_recovery(email, code)
+        except sbk.CloudError as err:
+            st.error(err.message)
+            return
+        st.session_state.update(recovery_session=session, auth_step="reset_new")
+        st.rerun()
+    left = cooldown_left()
+    resend_col, back_col = st.columns(2)
+    if resend_col.button(f"Send a new code{f' ({left}s)' if left else ''}", disabled=left > 0, key="reset_resend"):
+        try:
+            get_cloud().request_reset(email)
+        except sbk.CloudError as err:
+            st.error(err.message)
+        else:
+            start_cooldown()
+            flash("success", "A new code was sent. The previous code no longer works.")
+            st.rerun()
+    if back_col.button("Back to sign in", key="reset_back"):
+        st.session_state.update(auth_step="main", pending_email="", recovery_session=None)
+        st.rerun()
+
+
+def auth_reset_new() -> None:
+    st.subheader("Step 3 of 3: choose a new password")
+    session = st.session_state["recovery_session"]
+    if not session:
+        st.session_state.update(auth_step="main")
+        st.rerun()
+    with st.form("reset_new_form"):
+        password = st.text_input("New password", type="password", max_chars=128, key="rn_pw")
+        confirm = st.text_input("Confirm new password", type="password", max_chars=128, key="rn_pw2")
+        submitted = st.form_submit_button("Update password", type="primary")
+    if submitted:
+        if password != confirm:
+            st.error("The two passwords do not match.")
+            return
+        try:
+            get_cloud().update_password(session, password)
+        except sbk.CloudError as err:
+            st.error(err.message)
+            return
+        get_cloud().sign_out(session)  # the reset session ends; the user signs in with the new password
+        st.session_state.update(auth_step="main", pending_email="", recovery_session=None)
+        flash("success", "Your password has been successfully updated. You can now sign in using your new password.")
+        st.rerun()
+    if st.button("Back to sign in", key="reset_new_back"):
+        get_cloud().sign_out(session)
+        st.session_state.update(auth_step="main", pending_email="", recovery_session=None)
+        st.rerun()
+
+
 
 def student_picker(key: str) -> Optional[int]:
     students = class_data()["students"]
@@ -458,7 +461,7 @@ def open_student(idx: int, page: str) -> None:
 def subjects_frame(subjects: List[Dict[str, Any]]) -> pd.DataFrame:
     return pd.DataFrame(
         {
-            "Subject": [s["name"] for s in subjects],
+            "Subject": pd.Series([s["name"] for s in subjects], dtype="object"),
             "Obtained": pd.Series([float(s["obtained"]) for s in subjects], dtype="float64"),
             "Max": pd.Series([float(s["max"]) for s in subjects], dtype="float64"),
             "Credits": pd.Series([float(s.get("credits", 1.0)) for s in subjects], dtype="float64"),
@@ -531,7 +534,7 @@ def convert_weakest_to_task(student: Dict[str, Any], report: Dict[str, Any]) -> 
     sub = weakest[0]
     title = f"Focus Revision: Target {sub['percentage']:.1f}% in {sub['name']} ({report['insights']['weakness_tip']})"
     due = (date.today() + timedelta(days=3)).isoformat()
-    get_backend().add_user_task(current_user()["email"], title, subject=sub["name"], priority="high", due_date=due)
+    add_task(title, sub["name"], "high", due)
     flash("success", f"⚡ Converted {md(sub['name'])} into a high-priority study task (see Study Tasks).")
 
 
@@ -668,9 +671,9 @@ def grade_chart(stats: Dict[str, Any], system_key: str) -> go.Figure:
 def add_student_form(data: Dict[str, Any]) -> None:
     with st.form("add_student", clear_on_submit=True):
         c1, c2, c3 = st.columns(3)
-        name = c1.text_input("Name", max_chars=120)
-        roll = c2.text_input("Roll / ID", max_chars=40)
-        cls = c3.text_input("Class", value="General", max_chars=60)
+        name = c1.text_input("Name", max_chars=120, key="add_name")
+        roll = c2.text_input("Roll / ID", max_chars=40, key="add_roll")
+        cls = c3.text_input("Class", value="General", max_chars=60, key="add_class")
         copy_subjects = st.checkbox("Copy the subject list from the first student (marks start at 0)")
         if st.form_submit_button("Add student"):
             if not name.strip() or not roll.strip():
@@ -837,18 +840,42 @@ def page_card() -> None:
 # Study tasks
 # =============================================================================
 
+def add_task(title: str, subject: str, priority: str, due: str) -> None:
+    clean = re.sub(r"[\x00-\x1f\x7f]", " ", str(title or "")).strip()
+    if not clean:
+        raise ValueError("Task title is required.")
+    if priority not in ("high", "medium", "low"):
+        raise ValueError("Choose a priority.")
+    if len(st.session_state["tasks"]) >= ab.MAX_TASKS_PER_USER:
+        raise ValueError(f"You can keep up to {ab.MAX_TASKS_PER_USER} tasks.")
+    st.session_state["tasks"].append({
+        "id": f"tsk_{secrets.token_hex(6)}",
+        "title": clean[:200],
+        "subject": (subject or "General Academic").strip()[:80],
+        "priority": priority,
+        "due_date": due or "",
+        "completed": False,
+        "created_at": datetime.now().isoformat(timespec="seconds"),
+    })
+    persist()
+
+
 def toggle_task(task_id: str) -> None:
-    get_backend().toggle_user_task(current_user()["email"], task_id)
+    for task in st.session_state["tasks"]:
+        if task["id"] == task_id:
+            task["completed"] = not task["completed"]
+            break
+    persist()
 
 
 def delete_task(task_id: str) -> None:
-    get_backend().delete_user_task(current_user()["email"], task_id)
+    st.session_state["tasks"] = [t for t in st.session_state["tasks"] if t["id"] != task_id]
+    persist()
 
 
 def page_tasks() -> None:
     st.header("✅ Study Tasks & Goals")
-    backend, email = get_backend(), current_user()["email"]
-    tasks = backend.get_user_tasks(email)
+    tasks = st.session_state["tasks"]
     today = date.today().isoformat()
 
     k1, k2, k3, k4 = st.columns(4)
@@ -863,14 +890,14 @@ def page_tasks() -> None:
             if sub["name"] not in subject_options:
                 subject_options.append(sub["name"])
     with st.form("new_task", clear_on_submit=True):
-        title = st.text_input("New task", placeholder="e.g. Redo chapter 4 problem set", max_chars=200)
+        title = st.text_input("New task", placeholder="e.g. Redo chapter 4 problem set", max_chars=200, key="new_task_title")
         c1, c2, c3 = st.columns(3)
         subject = c1.selectbox("Subject", subject_options)
         priority = c2.selectbox("Priority", ["high", "medium", "low"], index=1, format_func=str.capitalize)
         due = c3.date_input("Due date (optional)", value=None)
         if st.form_submit_button("Add task", type="primary"):
             try:
-                backend.add_user_task(email, title, subject, priority, due.isoformat() if due else "")
+                add_task(title, subject, priority, due.isoformat() if due else "")
                 st.rerun()
             except ValueError as exc:
                 st.error(str(exc))
@@ -899,7 +926,7 @@ def page_tasks() -> None:
 
 
 # =============================================================================
-# Admin: institution settings & e-mail gateway
+# Admin: institution settings
 # =============================================================================
 
 def page_settings() -> None:
@@ -931,96 +958,67 @@ def page_settings() -> None:
     st.caption("Settings apply to your own private workspace only.")
 
 
-def page_gateway() -> None:
-    st.header("📬 Email Gateway (server-wide)")
-    st.warning("This configuration is shared by every user of this deployment. Only accounts listed in APEX_SUPERADMINS can see this page.")
-    backend = get_backend()
-    cfg = backend.get_gateway_config()
-    if backend.gateway_is_live():
-        st.success(f"✅ Real e-mail is active via {ab.PROVIDER_LABELS[cfg['provider']]}.")
-    else:
-        st.info("Demo mode: nothing is e-mailed. Pick a provider, fill it in, save, then send a test email below.")
+def account_panel() -> None:
+    session = st.session_state["session"]
+    with st.expander("Account"):
+        st.caption(f"Signed in as {md(session['user']['email'])}")
+        with st.form("change_password_form", clear_on_submit=True):
+            st.markdown("**Change password**")
+            current = st.text_input("Current password", type="password", max_chars=1024, key="cp_current")
+            new = st.text_input("New password", type="password", max_chars=128, key="cp_new")
+            confirm = st.text_input("Confirm new password", type="password", max_chars=128, key="cp_confirm")
+            if st.form_submit_button("Change password"):
+                if new != confirm:
+                    st.error("The two passwords do not match.")
+                else:
+                    try:
+                        get_cloud().change_password(session, current, new)
+                        st.success("Your password has been changed.")
+                    except sbk.CloudError as err:
+                        st.error(err.message)
+        with st.form("delete_account_form"):
+            st.markdown("**Delete this account**  \nRemoves the sign-in and this workspace for good.")
+            password = st.text_input("Password to confirm", type="password", max_chars=1024, key="dl_pw")
+            sure = st.checkbox("I understand this cannot be undone", key="dl_sure")
+            if st.form_submit_button("Delete account"):
+                if not sure:
+                    st.error("Tick the box to confirm.")
+                else:
+                    try:
+                        get_cloud().delete_account(session, password)
+                    except sbk.CloudError as err:
+                        st.error(err.message)
+                    else:
+                        clear_state()
+                        init_state()
+                        flash("success", "Your account and its workspace were deleted.")
+                        st.rerun()
 
-    providers = ["managed", "smtp", "resend", "emailjs"]
-    names = {
-        "managed": "Demo mode (no email is sent; codes shown in the app)",
-        "smtp": "SMTP (Gmail, Outlook, Yahoo or any mail server)",
-        "resend": "Resend API (needs a verified domain to reach other people)",
-        "emailjs": "EmailJS (enable non-browser API access in its security settings)",
-    }
-    provider = st.selectbox("Provider", providers, index=providers.index(cfg.get("provider", "managed")) if cfg.get("provider") in providers else 0, format_func=names.get)
-    st.caption("Leave a secret field blank to keep the value already saved. Values supplied through Streamlit secrets / environment variables fill any empty field.")
-
-    smtp = dict(smtp_host=cfg.get("smtp_host", ""), smtp_port=cfg.get("smtp_port", ""), smtp_user=cfg.get("smtp_user", ""), smtp_password=cfg.get("smtp_password", ""), smtp_from=cfg.get("smtp_from", ""), smtp_security=cfg.get("smtp_security", "starttls"))
-    if provider == "smtp":
-        st.caption("Gmail: smtp.gmail.com · 587 · STARTTLS · use an **App Password** (turn on 2-Step Verification, then myaccount.google.com/apppasswords). Outlook / Office 365: smtp.office365.com · 587 · STARTTLS. Yahoo: smtp.mail.yahoo.com · 465 · SSL.")
-        c1, c2, c3 = st.columns([3, 1, 2])
-        smtp["smtp_host"] = c1.text_input("SMTP host", smtp["smtp_host"], placeholder="smtp.gmail.com")
-        smtp["smtp_port"] = c2.text_input("Port", smtp["smtp_port"], placeholder="587")
-        modes = ["starttls", "ssl", "none"]
-        smtp["smtp_security"] = c3.selectbox("Security", modes, index=modes.index(smtp["smtp_security"]) if smtp["smtp_security"] in modes else 0, format_func={"starttls": "STARTTLS (587)", "ssl": "SSL/TLS (465)", "none": "None (not recommended)"}.get)
-        smtp["smtp_user"] = st.text_input("Username (usually your full email address)", smtp["smtp_user"])
-        typed_password = st.text_input("Password / app password", type="password", placeholder="saved" if smtp["smtp_password"] else "")
-        smtp["smtp_password"] = typed_password or smtp["smtp_password"]
-        smtp["smtp_from"] = st.text_input("From address", smtp["smtp_from"], placeholder="Apex Academy <you@gmail.com>")
-
-    resend_key, resend_from = "", cfg.get("resend_from_email", "")
-    if provider == "resend":
-        resend_key = st.text_input("Resend API key", type="password", placeholder="saved" if cfg.get("resend_api_key") else "re_...") or cfg.get("resend_api_key", "")
-        resend_from = st.text_input("From address (must be on a domain you verified at resend.com/domains)", resend_from)
-        st.caption("With the default onboarding@resend.dev sender, Resend only delivers to the address of your own Resend account.")
-
-    ejs_service, ejs_template, ejs_key = cfg.get("emailjs_service_id", ""), cfg.get("emailjs_template_id", ""), cfg.get("emailjs_public_key", "")
-    if provider == "emailjs":
-        ejs_service = st.text_input("EmailJS service ID", ejs_service)
-        ejs_template = st.text_input("EmailJS template ID (its 'To Email' field must be {{to_email}})", ejs_template)
-        ejs_key = st.text_input("EmailJS public key", type="password", placeholder="saved" if ejs_key else "") or ejs_key
-
-    if st.button("Save gateway", type="primary"):
-        backend.save_gateway_config(provider, ejs_service, ejs_template, ejs_key, resend_key, resend_from or "Apex Academy <onboarding@resend.dev>", **smtp)
-        missing = backend._missing_fields(backend.get_gateway_config())
-        flash("success" if not missing or provider == "managed" else "warning", "Gateway saved." if not missing or provider == "managed" else f"Saved, but {ab.PROVIDER_LABELS.get(provider, provider)} still needs: {', '.join(missing)}.")
-        st.rerun()
-
-    st.divider()
-    st.subheader("Send a test email")
-    st.caption("Uses the saved settings. The result is the provider's real answer, not a guess.")
-    recipient = st.text_input("Send the test to", placeholder="you@example.com", key="gw_test_to")
-    if st.button("🧪 Send test email"):
-        with st.spinner("Contacting the mail provider..."):
-            result = backend.send_test_email(recipient)
-        (st.success if result["success"] else st.error)(result["message"])
-    st.markdown("Recommended for production: set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` (or `RESEND_API_KEY`, or the `EMAILJS_*` values) as Streamlit secrets instead of storing them in the database.")
-
-# =============================================================================
-# App shell
-# =============================================================================
 
 def sidebar(user: Dict[str, Any]) -> str:
     pages = pages_for(user)
     with st.sidebar:
-        st.markdown(f"### 🎓 Apex Grade Studio\n**{md(user['name'])}**  \n{md(ROLE_LABELS.get(user['role'], user['role']))} · {md(user['institution'])}")
+        st.markdown(f"### 🎓 Apex Grade Studio\n**{md(user['name'] or user['email'])}**  \n{md(ROLE_LABELS.get(user['role'], user['role']))} · {md(user['institution'])}")
         if st.session_state["nav"] not in pages:
             st.session_state["nav"] = pages[0]
         page = st.radio("Navigate", pages, key="nav", label_visibility="collapsed")
         if st.session_state.get("saved_at"):
             st.caption(f"✓ Auto-saved at {st.session_state['saved_at']}")
         st.button("Sign out", on_click=sign_out)
-        if not gateway_is_live():
-            render_delivery_center(user["email"], expanded=False)
+        account_panel()
     return page
 
 
 def main() -> None:
     init_state()
-    restore_session()
+    ensure_session()
     if not st.session_state["user"]:
         auth_screen()
         return
     page = sidebar(current_user())
     show_flash()
-    handlers = {PAGE_STUDIO: page_studio, PAGE_GRADEBOOK: page_gradebook, PAGE_CARD: page_card, PAGE_TASKS: page_tasks, PAGE_SETTINGS: page_settings, PAGE_GATEWAY: page_gateway}
-    if page not in pages_for(current_user()):  # defence in depth: never render a page the role may not see
+    handlers = {PAGE_STUDIO: page_studio, PAGE_GRADEBOOK: page_gradebook, PAGE_CARD: page_card, PAGE_TASKS: page_tasks, PAGE_SETTINGS: page_settings}
+    if page not in pages_for(current_user()):  # never render a page this role may not see
         page = pages_for(current_user())[0]
     handlers[page]()
 

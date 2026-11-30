@@ -37,6 +37,17 @@ it), and about 30 minutes.
    projects, use the **anon** key instead (a long string starting with `eyJ`).
 3. Do **not** copy the **service_role** / secret key here. It belongs only in the Edge Function (step 9).
 
+## 3b. Create the table that holds each account's workspace
+
+The Streamlit edition saves each account's workspace (students, marks and tasks) into one table, `workspaces`. Row-level
+security lets each account read and change only its own row. (The web app keeps its gradebook in the browser and does not
+use this table.)
+
+1. **Supabase Dashboard → SQL Editor → New query**.
+2. Paste the whole of `supabase/schema.sql` and press **Run**. It is safe to run again.
+
+The Streamlit edition shows a clear message until this has been done.
+
 ## 4. Put the public values in the web app
 
 Open `js/supabase-config.js` and fill in the two values:
@@ -189,8 +200,10 @@ and settings remain in the browser's `localStorage`, keyed by the account's e-ma
 - Clearing the browser's site data removes the gradebook (the cloud account remains and can sign in again).
 - Deleting the cloud account also removes the gradebook from this browser.
 
-The Streamlit edition (`streamlit_app.py`) keeps its own SQLite database and is **not** connected to Supabase.
-The CLI (`grade_generator.py`) does not use accounts at all.
+The Streamlit edition (`streamlit_app.py`) uses the same Supabase project for accounts and e-mail codes, and saves each
+teacher's workspace in the `workspaces` table (see step 3b). Hosted on Streamlit Community Cloud it needs **no secrets**:
+the project URL and publishable key are public and built into `supabase_backend.py`. The CLI (`grade_generator.py`) does not
+use accounts at all.
 
 ## 14. Security notes (read before going live)
 
