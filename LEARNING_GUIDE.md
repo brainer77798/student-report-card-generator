@@ -21,7 +21,7 @@ Prompt Pattern:
 2. In the Gradebook, calculate Class Average, Median, Pass Rate, and render a grade distribution histogram.
 3. Support Weighted GPA calculations where each course has a credit value.
 4. On the official report card, include authentic institutional elements:
-   - Deterministic verification code with a QR-style visual stamp.
+   - Deterministic verification code (SHA-256 fingerprint) with a real, scannable QR code.
    - HTML5 digital signature pad for teacher and principal.
    - 3 switchable designer certificate templates (Ivy Prestige, Modern Executive, STEM Apex).
 5. Support full CSV import and export so data can move into Excel or Google Sheets."
@@ -84,11 +84,19 @@ Rather than just printing the max and min numbers, the real-world challenge impl
 
 ---
 
-## 5. Verification Codes & the QR-Style Stamp
+## 5. Verification Codes & the QR Code
 
-To ensure academic certificates cannot be easily forged, this project generates a verification code derived from the student's roll number and overall result (e.g., `REP-2026-X892`) and renders a deterministic, hash-derived QR-style SVG stamp in the browser via `js/qrcode.js`, without any external network API. The stamp is a visual aid, not an ISO 18004 QR code, so phone scanners cannot decode it; the printed code is the reference. (Producing a genuinely scannable QR would need a real encoder with Reed-Solomon error correction.)
+A report card's verification code (`REP-XXXX-XXXX-XXXX`) is the first 12 hex digits of a SHA-256 hash of a canonical
+text: roll number, name, grading scale and each subject's marks, with numbers written the same way everywhere
+(`canonicalNumber`, 2 decimals, trailing zeros dropped). Because the text is identical in the JavaScript and Python
+editions, the same record always gets the same code. Change one mark and the code changes.
 
----
+The QR code encodes the verification payload with a real ISO/IEC 18004 encoder: byte mode, Reed-Solomon error
+correction, the eight mask patterns with penalty scoring, and version / format information. `js/qrcode.js` and
+`qr_encoder.py` are line-for-line twins; `test_app_backend.py` compares their output module by module, and the tests
+decode the symbol back to its text. A checksum like this shows that a printed card matches its data; it is not a
+signature.
+
 
 ## 6. Sending Verification Codes by Email (and being honest about it)
 

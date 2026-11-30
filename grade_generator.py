@@ -13,6 +13,9 @@ Author: Antigravity Assistant
 Course: AI-Assisted Software Development - Project 1
 """
 
+import hashlib
+import math
+import re
 import sys
 from datetime import date
 from typing import List, Dict, Any, Tuple
@@ -55,6 +58,59 @@ PASSING_PERCENTAGE = 40.0
 # 2. COMPUTATIONAL & EVALUATION FUNCTIONS
 # ============================================================================
 
+def round_half_up(value: float, digits: int = 2) -> float:
+    """Round half-up (2.675 -> 2.68).
+
+    Python's round() is half-to-even on the binary value (2.675 -> 2.67, 71.625 -> 71.62), which silently
+    loses a cent in GPAs and percentages. This is the same formula as GradeCalculator.roundHalfUp in
+    js/calculator.js and round_half_up in app_backend.py, so all three editions print identical numbers.
+    """
+    if not math.isfinite(value):
+        return value
+    factor = 10 ** digits
+    return math.floor(value * factor + 0.5 + 1e-9) / factor
+
+
+def _canonical_number(value: Any) -> str:
+    """2 decimals, trailing zeros dropped (88, 72.5, 66.55): same text as canonicalNumber() in calculator.js."""
+    return re.sub(r"\.?0+$", "", f"{round_half_up(float(value), 2):.2f}")
+
+
+def compute_verification_code(student_info: Dict[str, Any], evaluated_subjects: List[Dict[str, Any]], overall_pct: float) -> str:
+    """Tamper-evident code: a SHA-256 fingerprint of identity and every subject's marks.
+
+    Built from the same canonical string as the web app and the Streamlit edition (standard grading scale),
+    so identical data prints an identical code everywhere and changing any mark, name or roll number
+    changes the code. It proves the card was not edited after issue only to someone who can recompute it;
+    it is a checksum, not a signature.
+    """
+    canonical = "|".join(
+        [
+            str(student_info.get("roll") or "").strip(),
+            str(student_info.get("name") or "").strip().lower(),
+            "standard",
+            _canonical_number(overall_pct),
+            ";".join(
+                f"{s['name'].strip().lower()}={_canonical_number(s['obtained'])}/{_canonical_number(s['max'])}x{_canonical_number(s['credits'])}"
+                for s in evaluated_subjects
+            ),
+        ]
+    )
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest().upper()
+    return f"REP-{digest[0:4]}-{digest[4:8]}-{digest[8:12]}"
+
+
+def _finite(value: Any, label: str) -> float:
+    """Converts to float and rejects text, NaN and infinity with a clear ValueError."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{label} must be a number, got {value!r}.") from None
+    if not math.isfinite(number):
+        raise ValueError(f"{label} must be a finite number, got {value!r}.")
+    return number
+
+
 def get_grade_info(percentage: float) -> Tuple[str, float, str, str]:
     """
     Evaluates letter grade, GPA, performance tier, and teacher remarks.
@@ -70,21 +126,33 @@ def get_grade_info(percentage: float) -> Tuple[str, float, str, str]:
 def evaluate_subject(name: str, obtained: float, max_marks: float = 100.0, credits: float = 1.0) -> Dict[str, Any]:
     """
     Computes percentage, letter grade, and pass/fail for an individual subject.
-    Demonstrates defensive math (zero division guard) and credit weighting.
+    Invalid input raises ValueError instead of producing a plausible-looking wrong grade:
+    negative marks, marks above the maximum, a maximum of 0 or less, or non-numeric values.
     """
-    percentage = (obtained / max_marks * 100.0) if max_marks > 0 else 0.0
-    grade, gpa, label, _ = get_grade_info(percentage)
+    label = str(name).strip() or "Subject"
+    obtained = _finite(obtained, f"Marks obtained for '{label}'")
+    max_marks = _finite(max_marks, f"Maximum marks for '{label}'")
+    credits = _finite(credits, f"Credits for '{label}'")
+    if max_marks <= 0:
+        raise ValueError(f"Maximum marks for '{label}' must be greater than 0.")
+    if obtained < 0:
+        raise ValueError(f"Marks obtained for '{label}' cannot be negative.")
+    if obtained > max_marks:
+        raise ValueError(f"Marks obtained for '{label}' ({obtained:g}) cannot exceed the maximum ({max_marks:g}).")
+
+    percentage = round_half_up(obtained / max_marks * 100.0, 2)
+    grade, gpa, tier, _ = get_grade_info(percentage)
     is_passed = percentage >= PASSING_PERCENTAGE
 
     return {
-        "name": name.strip(),
-        "obtained": round(obtained, 2),
-        "max": round(max_marks, 2),
-        "credits": round(max(0.1, float(credits)), 2),
-        "percentage": round(percentage, 2),
+        "name": str(name).strip(),
+        "obtained": round_half_up(obtained, 2),
+        "max": round_half_up(max_marks, 2),
+        "credits": round_half_up(max(0.1, credits), 2),
+        "percentage": percentage,
         "grade": grade,
         "gpa": gpa,
-        "label": label,
+        "label": tier,
         "is_passed": is_passed
     }
 
@@ -99,7 +167,7 @@ def identify_strongest_and_weakest(subjects: List[Dict[str, Any]], overall_pct: 
         return {"strongest": [], "weakest": [], "is_uniform": False}
 
     for s in subjects:
-        s["deviation"] = round(s["percentage"] - overall_pct, 2)
+        s["deviation"] = round_half_up(s["percentage"] - overall_pct, 2)
 
     if len(subjects) == 1:
         return {
@@ -124,7 +192,7 @@ def identify_strongest_and_weakest(subjects: List[Dict[str, Any]], overall_pct: 
         "highest_pct": max_pct,
         "lowest_pct": min_pct,
         "is_uniform": is_uniform,
-        "spread": round(max_pct - min_pct, 2)
+        "spread": round_half_up(max_pct - min_pct, 2)
     }
 
 
@@ -134,8 +202,13 @@ def generate_overall_report(student_info: Dict[str, Any], raw_subjects: List[Dic
     Demonstrates loops and dictionary mapping.
     """
     evaluated_subjects = [
-        evaluate_subject(s["name"], s["obtained"], s.get("max", 100.0), s.get("credits", 1.0))
-        for s in raw_subjects
+        evaluate_subject(
+            str(s.get("name") or "").strip() or f"Subject {index}",
+            s.get("obtained", 0.0),
+            s.get("max", 100.0),
+            s.get("credits", 1.0),
+        )
+        for index, s in enumerate(raw_subjects, start=1)
     ]
 
     total_obtained = sum(s["obtained"] for s in evaluated_subjects)
@@ -144,10 +217,10 @@ def generate_overall_report(student_info: Dict[str, Any], raw_subjects: List[Dic
     total_credits = sum(s["credits"] for s in evaluated_subjects)
 
     overall_pct = (total_obtained / total_max * 100.0) if total_max > 0 else 0.0
-    overall_pct = round(overall_pct, 2)
+    overall_pct = round_half_up(overall_pct, 2)
 
     grade, _, label, remarks = get_grade_info(overall_pct)
-    weighted_gpa = round(total_weighted_gpa / total_credits, 2) if total_credits > 0 else 0.0
+    weighted_gpa = round_half_up(total_weighted_gpa / total_credits, 2) if total_credits > 0 else 0.0
 
     failed_subjects = [s for s in evaluated_subjects if not s["is_passed"]]
     failed_count = len(failed_subjects)
@@ -168,9 +241,9 @@ def generate_overall_report(student_info: Dict[str, Any], raw_subjects: List[Dic
     return {
         "student": student_info,
         "subjects": evaluated_subjects,
-        "total_obtained": round(total_obtained, 2),
-        "total_max": round(total_max, 2),
-        "total_credits": round(total_credits, 1),
+        "total_obtained": round_half_up(total_obtained, 2),
+        "total_max": round_half_up(total_max, 2),
+        "total_credits": round_half_up(total_credits, 1),
         "overall_percentage": overall_pct,
         "overall_grade": grade,
         "weighted_gpa": weighted_gpa,
@@ -179,7 +252,7 @@ def generate_overall_report(student_info: Dict[str, Any], raw_subjects: List[Dic
         "status": status,
         "is_passed": failed_count == 0 and overall_pct >= PASSING_PERCENTAGE,
         "insights": insights,
-        "verification_code": f"VERIFY-{student_info.get('roll', '101')}-{int(overall_pct * 7)}"
+        "verification_code": compute_verification_code(student_info, evaluated_subjects, overall_pct)
     }
 
 
@@ -188,11 +261,11 @@ def compute_cohort_analytics(reports: List[Dict[str, Any]]) -> Dict[str, Any]:
     if not reports:
         return {}
     scores = sorted(r["overall_percentage"] for r in reports)
-    avg = round(sum(scores) / len(scores), 2)
+    avg = round_half_up(sum(scores) / len(scores), 2)
     mid = len(scores) // 2
-    median = scores[mid] if len(scores) % 2 != 0 else round((scores[mid - 1] + scores[mid]) / 2, 2)
+    median = scores[mid] if len(scores) % 2 != 0 else round_half_up((scores[mid - 1] + scores[mid]) / 2, 2)
     passed = sum(1 for r in reports if r["is_passed"])
-    pass_rate = round((passed / len(reports)) * 100, 1)
+    pass_rate = round_half_up((passed / len(reports)) * 100, 1)
 
     return {
         "count": len(reports),
@@ -377,7 +450,12 @@ def interactive_cli() -> None:
     print(f"\n--- Entering Marks for {num_subjects} Subjects ---")
     for i in range(1, num_subjects + 1):
         print(f"\n[Subject #{i}]")
-        sub_name = prompt_non_empty_string(f"  Name of subject #{i}: ", default_val=f"Subject {i}")
+        while True:
+            sub_name = prompt_non_empty_string(f"  Name of subject #{i}: ", default_val=f"Subject {i}")
+            if sub_name.strip().lower() in {entered["name"].strip().lower() for entered in subjects}:
+                print(f"  [Error] You already entered '{sub_name}'. Use a different name so the report stays unambiguous.")
+                continue
+            break
         max_m = prompt_positive_number(f"  Maximum marks for '{sub_name}' [Default 100]: ", max_limit=1000.0, default_val=100.0, min_limit=1.0)
         crd = prompt_positive_number(f"  Credit hours for '{sub_name}' [Default 1.0]: ", max_limit=20.0, default_val=1.0)
         

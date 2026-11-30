@@ -24,7 +24,7 @@ const TYPES = {
 };
 // Allowlist: only the web app itself is served. Everything else in the repository (the Streamlit
 // backend, .streamlit/secrets.toml, SQLite files, tests, package files, dotfiles, ...) is never exposed.
-const ALLOWED = /^\/(index\.html|(css|js)\/[A-Za-z0-9._-]+)$/;
+const ALLOWED = /^\/(index\.html|(css|js)(\/vendor)?\/[A-Za-z0-9._-]+)$/;
 
 const server = http.createServer((req, res) => {
   let pathname;

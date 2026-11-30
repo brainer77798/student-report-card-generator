@@ -13,6 +13,8 @@
  */
 
 const EmailService = (() => {
+  // True only in a real browser page: touching the bare `localStorage` global in Node 25+ prints an ExperimentalWarning
+  const hasWebStorage = (name) => { try { return typeof window !== 'undefined' && !!window[name]; } catch (e) { return false; } };
   const STORAGE_CONFIG_KEY = 'gradeapp_email_gateway_config_v2';
   const STORAGE_INBOX_KEY = 'gradeapp_sent_emails_v2';
 
@@ -34,14 +36,14 @@ const EmailService = (() => {
   const memoryStore = {};
   const storage = {
     getItem: (key) => {
-      if (typeof localStorage !== 'undefined') {
-        try { return localStorage.getItem(key); } catch (e) {}
+      if (hasWebStorage('localStorage')) {
+        try { return window.localStorage.getItem(key); } catch (e) {}
       }
       return memoryStore[key] || null;
     },
     setItem: (key, val) => {
-      if (typeof localStorage !== 'undefined') {
-        try { localStorage.setItem(key, val); return; } catch (e) {}
+      if (hasWebStorage('localStorage')) {
+        try { window.localStorage.setItem(key, val); return; } catch (e) {}
       }
       memoryStore[key] = String(val);
     }

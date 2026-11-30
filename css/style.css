@@ -1154,8 +1154,9 @@ body {
 }
 
 .rc-qr-code-svg {
-  width: 85px;
-  height: 85px;
+  /* a real QR symbol needs ~100px to scan reliably from a printed page */
+  width: 110px;
+  height: 110px;
   border: 1px solid #cbd5e1;
   padding: 3px;
   background: #ffffff;
@@ -1991,7 +1992,31 @@ body {
 /* ==========================================================================
    PRINT MEDIA STYLESHEET (Single & Batch Clean 1-Page Report Card Export)
    ========================================================================== */
+/* Batch print target: invisible on screen, the only thing printed while body.printing-batch is set */
+.batch-print-container {
+  display: none;
+}
+
 @media print {
+  body.printing-batch > *:not(#batch-print-container) {
+    display: none !important;
+  }
+
+  body.printing-batch #batch-print-container {
+    display: block !important;
+  }
+
+  body.printing-batch .batch-card {
+    margin: 0 !important;
+    page-break-after: always;
+    break-after: page;
+  }
+
+  body.printing-batch .batch-card:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+
   body {
     background: #ffffff !important;
     color: #000000 !important;
@@ -2055,4 +2080,24 @@ body {
     margin: 0.8cm;
     size: A4 portrait;
   }
+}
+
+
+/* ---------------------------------------------------------------------------
+   Cloud account screens (Supabase): recovery steps, upgrade, change password, delete
+   --------------------------------------------------------------------------- */
+.btn-danger {
+  background: var(--danger-primary, #dc2626);
+  border-color: transparent;
+  color: #fff;
+}
+.btn-danger:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+.btn-danger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+#cloud-config-banner {
+  line-height: 1.45;
 }

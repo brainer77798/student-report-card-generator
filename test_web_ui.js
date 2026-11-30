@@ -24,6 +24,8 @@ try {
   process.exit(0);
 }
 
+const createFakeSupabase = require('./fake-supabase.js');
+
 const ROOT = __dirname;
 const ORIGIN = 'http://localhost:3000/';
 
@@ -73,6 +75,7 @@ function fire(w, el, type) {
   el.dispatchEvent(new w.Event(type, { bubbles: true, cancelable: true }));
 }
 
+// Cloud sign-up through the real form (needs a configured Supabase client, see enableCloud)
 async function signUp(w, email) {
   const d = w.document;
   d.getElementById('signup-name').value = 'Real Person';
@@ -83,6 +86,39 @@ async function signUp(w, email) {
   fire(w, d.getElementById('signup-form'), 'submit');
   await sleep(300);
 }
+
+// A LOCAL account from before cloud accounts, not yet confirmed: signing in makes the app send its e-mail code
+async function legacySignIn(w, email) {
+  const d = w.document;
+  w.eval('AuthManager').configure({ resendCooldownMs: 0 });
+  await w.eval('AuthManager').signUp({ name: 'Real Person', email, password: 'SecurePassword123!', role: 'faculty' });
+  d.getElementById('signin-email').value = email;
+  d.getElementById('signin-password').value = 'SecurePassword123!';
+  fire(w, d.getElementById('signin-form'), 'submit');
+  await sleep(400);
+  w.eval('AuthManager').configure({ resendCooldownMs: 30 * 1000 });
+}
+
+const cloudConfig = { url: 'https://demo-project.supabase.co', publishableKey: 'sb_publishable_test_key' };
+function enableCloud(w, api) {
+  const result = w.eval('CloudAuth').init({ config: cloudConfig, createClient: api.createClient });
+  assert.strictEqual(result.configured, true, result.error);
+}
+async function signInWith(w, email, password) {
+  const d = w.document;
+  d.getElementById('signin-email').value = email;
+  d.getElementById('signin-password').value = password;
+  d.getElementById('signin-remember').checked = true;
+  fire(w, d.getElementById('signin-form'), 'submit');
+  await sleep(500);
+}
+async function enterCode(w, code) {
+  const d = w.document;
+  [...d.querySelectorAll('.otp-box')].forEach((box, i) => { box.value = code[i]; });
+  fire(w, d.getElementById('otp-form'), 'submit');
+  await sleep(400);
+}
+const alertText = (d) => d.getElementById('auth-alert-box').textContent;
 
 const emailJsConfig = { provider: 'emailjs', emailjs: { serviceId: 's', templateId: 't', publicKey: 'p' } };
 const okFetch = (calls) => async (url, init) => {
@@ -96,7 +132,7 @@ const okFetch = (calls) => async (url, init) => {
     const dom = await boot(async () => { throw new Error('demo mode must not use the network'); });
     const w = dom.window;
     const d = w.document;
-    await signUp(w, 'real.person@gmail.com');
+    await legacySignIn(w, 'real.person@gmail.com');
     assert.match(d.getElementById('otp-instruction-text').textContent, /NO email was sent/);
     assert.ok(visible(d.getElementById('otp-demo-hint-box')), 'demo mode shows the code');
     const code = d.getElementById('otp-code-hint').textContent;
@@ -114,7 +150,7 @@ const okFetch = (calls) => async (url, init) => {
     assert.strictEqual(d.getElementById('auth-sub-signin').style.display, 'block', 'a verified account returns to sign in');
 
     // typing digit by digit also works
-    await signUp(w, 'second.person@gmail.com');
+    await legacySignIn(w, 'second.person@gmail.com');
     const code2 = d.getElementById('otp-code-hint').textContent;
     const boxes2 = [...d.querySelectorAll('.otp-box')];
     boxes2.forEach((box, i) => {
@@ -136,13 +172,13 @@ const okFetch = (calls) => async (url, init) => {
     const w = dom.window;
     const d = w.document;
     w.eval('EmailService').saveConfig(emailJsConfig);
-    await signUp(w, 'real.person@gmail.com');
+    await legacySignIn(w, 'real.person@gmail.com');
     assert.match(d.getElementById('otp-instruction-text').textContent, /We emailed a 6-digit .* code to real\.person@gmail\.com/);
     assert.ok(!visible(d.getElementById('otp-demo-hint-box')), 'an e-mailed code must not also be shown on screen');
     assert.ok(!visible(d.getElementById('btn-otp-gateway-settings')));
-    assert.strictEqual(calls.length, 1);
-    assert.strictEqual(calls[0].template_params.to_email, 'real.person@gmail.com');
-    const emailedCode = calls[0].template_params.verification_code;
+    const sent = calls[calls.length - 1];
+    assert.strictEqual(sent.template_params.to_email, 'real.person@gmail.com');
+    const emailedCode = sent.template_params.verification_code;
 
     [...d.querySelectorAll('.otp-box')].forEach((b, i) => { b.value = emailedCode[i]; });
     fire(w, d.getElementById('otp-form'), 'submit');
@@ -150,21 +186,22 @@ const okFetch = (calls) => async (url, init) => {
     assert.strictEqual(d.getElementById('auth-sub-signin').style.display, 'block');
 
     // "send a new code": on cooldown right after sending, then issues and e-mails a fresh code
-    await signUp(w, 'third.person@gmail.com');
+    await legacySignIn(w, 'third.person@gmail.com');
+    const afterSignIn = calls.length;
     const resend = d.getElementById('btn-resend-otp');
     assert.ok(resend.disabled, 'resend is on cooldown right after sending');
     // even if the disabled button is forced, the server-side rule holds: no second email inside the cooldown
     resend.disabled = false;
     resend.click();
     await sleep(300);
-    assert.strictEqual(calls.length, 2, 'a second code inside the cooldown is refused (no extra email)');
+    assert.strictEqual(calls.length, afterSignIn, 'a second code inside the cooldown is refused (no extra email)');
     assert.match(d.querySelector('.alert-danger')?.textContent || '', /wait \d+ seconds/);
     // once the cooldown has passed a new code is issued and e-mailed
     w.eval('AuthManager').configure({ resendCooldownMs: 0 });
     resend.disabled = false;
     resend.click();
     await sleep(300);
-    assert.strictEqual(calls.length, 3, 'sign-up and the allowed resend each called EmailJS');
+    assert.strictEqual(calls.length, afterSignIn + 1, 'the allowed resend calls EmailJS once more');
     assert.deepStrictEqual(w.__errors, [], 'no script errors: ' + w.__errors.join(' | '));
     w.close();
     console.log('✓ Web UI: a really e-mailed code is hidden, verifies, and can be re-sent.');
@@ -176,7 +213,7 @@ const okFetch = (calls) => async (url, init) => {
     const w = dom.window;
     const d = w.document;
     w.eval('EmailService').saveConfig(emailJsConfig);
-    await signUp(w, 'real.person@gmail.com');
+    await legacySignIn(w, 'real.person@gmail.com');
     const message = d.getElementById('otp-instruction-text').textContent;
     assert.match(message, /could NOT email/);
     assert.match(message, /To Email/);
@@ -368,6 +405,194 @@ const okFetch = (calls) => async (url, init) => {
     assert.match(d.getElementById('save-status-indicator').textContent, /Not saved/);
     w.close();
     console.log('✓ Web UI: a full or disabled browser storage is reported, not hidden.');
+  }
+
+
+  // ---------------------------------------------------------------- cloud accounts: setup message, sign-up, recovery, account actions
+  {
+    const dom = await boot(okFetch([]));
+    const w = dom.window;
+    const d = w.document;
+    assert.ok(visible(d.getElementById('cloud-config-banner')), 'without a Supabase project the app says so');
+    assert.match(d.getElementById('cloud-config-banner').textContent, /js\/supabase-config\.js/);
+    await signUp(w, 'cloud.person@school.edu');
+    assert.match(alertText(d), /not set up yet/);
+    assert.ok(!visible(d.getElementById('auth-sub-otp')), 'no code screen without a configured provider');
+    w.close();
+    console.log('✓ Web UI: without a Supabase project, cloud sign-up says so plainly and sends nothing.');
+  }
+
+  {
+    const api = createFakeSupabase();
+    const dom = await boot(okFetch([]));
+    const w = dom.window;
+    const d = w.document;
+    enableCloud(w, api);
+    await signUp(w, 'new.teacher@school.edu');
+    const instruction = d.getElementById('otp-instruction-text').textContent;
+    assert.ok(visible(d.getElementById('auth-sub-otp')), 'the code screen opens after sign-up');
+    assert.match(instruction, /new\.teacher@school\.edu/);
+    assert.ok(!visible(d.getElementById('otp-demo-hint-box')), 'a cloud code is never shown on screen');
+    assert.ok(!/\b\d{6}\b/.test(instruction), 'the code is not printed in the page');
+    await enterCode(w, api.mailbox.at(-1).token);
+    assert.strictEqual(d.getElementById('dd-user-email').textContent, 'new.teacher@school.edu');
+    assert.strictEqual(d.getElementById('user-name-disp').textContent, 'Real');
+    assert.ok(!d.getElementById('auth-modal').classList.contains('active'), 'confirmed: the dialog closes and the account is in');
+    assert.deepStrictEqual(w.__errors, [], 'no script errors: ' + w.__errors.join(' | '));
+    w.close();
+    console.log('✓ Web UI: cloud sign-up sends a code, never shows it, and the code signs the new account in.');
+  }
+
+  {
+    const api = createFakeSupabase({ resendIntervalMs: 0 });
+    api.seedUser('tia@school.edu', 'Old-Pass-1', { full_name: 'Tia Teacher', role: 'faculty', school: 'Apex' });
+    const dom = await boot(okFetch([]));
+    const w = dom.window;
+    const d = w.document;
+    enableCloud(w, api);
+
+    // step 1: an unknown address gets the same answer as a real one, and no e-mail is sent
+    d.getElementById('link-forgot-password').click();
+    assert.ok(visible(d.getElementById('auth-sub-forgot')));
+    d.getElementById('forgot-email').value = 'nobody@school.edu';
+    fire(w, d.getElementById('forgot-form'), 'submit');
+    await sleep(300);
+    const unknownText = d.getElementById('otp-instruction-text').textContent;
+    assert.match(unknownText, /If an account exists with this email address/);
+    assert.strictEqual(api.mailbox.filter((m) => m.to === 'nobody@school.edu').length, 0);
+    d.getElementById('btn-otp-change-email').click();
+    d.getElementById('forgot-email').value = 'tia@school.edu';
+    fire(w, d.getElementById('forgot-form'), 'submit');
+    await sleep(300);
+    const knownText = d.getElementById('otp-instruction-text').textContent;
+    assert.match(knownText, /If an account exists with this email address/, 'the same wording for a real account');
+    assert.ok(!visible(d.getElementById('otp-demo-hint-box')));
+
+    // step 2: a wrong code is refused with a clear message
+    const code = api.mailbox.filter((m) => m.to === 'tia@school.edu').at(-1).token;
+    await enterCode(w, code === '000000' ? '111111' : '000000');
+    assert.match(alertText(d), /invalid or has expired/);
+    assert.ok(visible(d.getElementById('auth-sub-otp')), 'still on the code step');
+    await enterCode(w, code);
+    assert.ok(visible(d.getElementById('auth-sub-reset')), 'the right code opens the new-password step');
+
+    // step 3: the rules and the confirmation are checked before anything changes
+    const setPasswords = (a, b) => {
+      d.getElementById('reset-new-password').value = a;
+      d.getElementById('reset-confirm-password').value = b;
+    };
+    setPasswords('New-Pass-2', 'New-Pass-3');
+    fire(w, d.getElementById('reset-password-form'), 'submit');
+    await sleep(300);
+    assert.match(alertText(d), /do not match/);
+    setPasswords('onlyletters', 'onlyletters');
+    fire(w, d.getElementById('reset-password-form'), 'submit');
+    await sleep(300);
+    assert.match(alertText(d), /letter and one number/);
+    assert.strictEqual(api.users.get('tia@school.edu').password, 'Old-Pass-1', 'nothing changed yet');
+    setPasswords('New-Pass-2', 'New-Pass-2');
+    fire(w, d.getElementById('reset-password-form'), 'submit');
+    await sleep(400);
+    assert.ok(visible(d.getElementById('auth-sub-signin')), 'back to sign in after the change');
+    assert.strictEqual(d.getElementById('signin-email').value, 'tia@school.edu');
+    assert.match(d.getElementById('auth-modal').textContent, /Sign In/);
+
+    // the new password signs in; the old one does not
+    await signInWith(w, 'tia@school.edu', 'Old-Pass-1');
+    assert.match(alertText(d), /incorrect/);
+    await signInWith(w, 'tia@school.edu', 'New-Pass-2');
+    assert.strictEqual(d.getElementById('dd-user-email').textContent, 'tia@school.edu');
+    assert.deepStrictEqual(w.__errors, [], 'no script errors: ' + w.__errors.join(' | '));
+    w.close();
+    console.log('✓ Web UI: three-step recovery: same wording for every address, codes checked, password changed only after the code.');
+  }
+
+  {
+    const dom = await boot(okFetch([]), (w0) => { w0.sessionStorage.setItem('apex_cloud_recovery_email', 'tia@school.edu'); });
+    const d = dom.window.document;
+    assert.ok(d.getElementById('auth-modal').classList.contains('active'));
+    assert.ok(visible(d.getElementById('auth-sub-reset')), 'a reload in the middle of a reset resumes at the new-password step');
+    assert.strictEqual(d.getElementById('user-name-disp').textContent, 'Guest', 'and it does not sign the user in');
+    dom.window.close();
+    console.log('✓ Web UI: a reload during a password reset cannot skip the code.');
+  }
+
+  {
+    const api = createFakeSupabase({ resendIntervalMs: 0 });
+    api.seedUser('owner@school.edu', 'Owner-Pass-1', { full_name: 'Olu Owner', role: 'faculty', school: 'Apex' });
+    const dom = await boot(okFetch([]));
+    const w = dom.window;
+    const d = w.document;
+    enableCloud(w, api);
+    await signInWith(w, 'owner@school.edu', 'Owner-Pass-1');
+    assert.match(d.getElementById('user-name-disp').textContent, /Olu/);
+    assert.strictEqual(d.getElementById('menu-delete-account').style.display, '', 'a cloud account can be deleted');
+    assert.strictEqual(d.getElementById('menu-upgrade-cloud').style.display, 'none', 'a cloud account has nothing to upgrade');
+
+    d.getElementById('menu-change-password').click();
+    assert.ok(visible(d.getElementById('auth-sub-change')));
+    const fillChange = (current, next) => {
+      d.getElementById('change-current-password').value = current;
+      d.getElementById('change-new-password').value = next;
+      d.getElementById('change-confirm-password').value = next;
+      fire(w, d.getElementById('change-password-form'), 'submit');
+    };
+    fillChange('Wrong-Pass-9', 'Owner-Pass-2');
+    await sleep(400);
+    assert.match(alertText(d), /current password is incorrect/);
+    fillChange('Owner-Pass-1', 'Owner-Pass-2');
+    await sleep(400);
+    assert.ok(!d.getElementById('auth-modal').classList.contains('active'), 'the dialog closes after the change');
+
+    d.getElementById('menu-sign-out').click();
+    await sleep(100);
+    assert.strictEqual(d.getElementById('user-name-disp').textContent, 'Guest');
+    await signInWith(w, 'owner@school.edu', 'Owner-Pass-2');
+    assert.match(d.getElementById('user-name-disp').textContent, /Olu/, 'the new password works');
+
+    d.getElementById('menu-delete-account').click();
+    d.getElementById('delete-password').value = 'Owner-Pass-2';
+    d.getElementById('delete-confirm-text').value = 'delete';
+    fire(w, d.getElementById('delete-account-form'), 'submit');
+    await sleep(300);
+    assert.match(alertText(d), /Type DELETE/);
+    assert.ok(api.users.has('owner@school.edu'), 'nothing is deleted without the typed confirmation');
+    d.getElementById('delete-confirm-text').value = 'DELETE';
+    fire(w, d.getElementById('delete-account-form'), 'submit');
+    await sleep(500);
+    assert.strictEqual(api.users.has('owner@school.edu'), false, 'the account is deleted');
+    assert.strictEqual(d.getElementById('user-name-disp').textContent, 'Guest');
+    assert.deepStrictEqual(w.__errors, [], 'no script errors: ' + w.__errors.join(' | '));
+    w.close();
+    console.log('✓ Web UI: cloud accounts change their password and delete themselves after re-checking the password.');
+  }
+
+  {
+    const api = createFakeSupabase({ resendIntervalMs: 0 });
+    const dom = await boot(okFetch([]));
+    const w = dom.window;
+    const d = w.document;
+    enableCloud(w, api);
+    await signInWith(w, 'teacher@apex.edu', 'Password123!');
+    assert.match(d.getElementById('user-name-disp').textContent, /Marcus/, 'a local demo account still signs in locally');
+    assert.notStrictEqual(d.getElementById('menu-upgrade-cloud').style.display, 'none', 'a local account can be upgraded');
+    d.getElementById('menu-upgrade-cloud').click();
+    assert.ok(visible(d.getElementById('auth-sub-upgrade')));
+    assert.strictEqual(d.getElementById('upgrade-email').value, 'teacher@apex.edu');
+    d.getElementById('upgrade-password').value = 'Password123!';
+    fire(w, d.getElementById('upgrade-form'), 'submit');
+    await sleep(500);
+    assert.strictEqual(d.getElementById('upgrade-password').value, '', 'the password is not kept in the form');
+    assert.ok(visible(d.getElementById('auth-sub-otp')), 'the cloud account needs its e-mailed code');
+    await enterCode(w, api.mailbox.at(-1).token);
+    assert.match(d.getElementById('user-name-disp').textContent, /Marcus/);
+    assert.ok(api.users.has('teacher@apex.edu'), 'the cloud account exists');
+    assert.ok(w.eval('AuthManager').findLocalAccount('teacher@apex.edu').migratedTo, 'the local record is marked, kept as a backup');
+    assert.strictEqual(d.getElementById('menu-upgrade-cloud').style.display, 'none');
+    assert.strictEqual(d.getElementById('menu-delete-account').style.display, '');
+    assert.deepStrictEqual(w.__errors, [], 'no script errors: ' + w.__errors.join(' | '));
+    w.close();
+    console.log('✓ Web UI: a local account upgrades to a cloud account after a checked code.');
   }
 
   console.log('\nWeb UI checks passed.');

@@ -12,6 +12,8 @@
  */
 
 const StorageManager = (() => {
+  // True only in a real browser page: touching the bare `localStorage` global in Node 25+ prints an ExperimentalWarning
+  const hasWebStorage = (name) => { try { return typeof window !== 'undefined' && !!window[name]; } catch (e) { return false; } };
   const STORAGE_KEY_ACTIVE_CLASS = 'gradeapp_active_class_v2';
   const STORAGE_KEY_CLASSES_LIST = 'gradeapp_classes_meta_v2';
   const STORAGE_KEY_PREFERENCES = 'gradeapp_prefs_v2';
@@ -21,17 +23,17 @@ const StorageManager = (() => {
   const memoryStore = {};
   const storage = {
     getItem: (key) => {
-      if (typeof localStorage !== 'undefined') {
-        try { return localStorage.getItem(key); } catch (e) {}
+      if (hasWebStorage('localStorage')) {
+        try { return window.localStorage.getItem(key); } catch (e) {}
       }
       return memoryStore[key] || null;
     },
     // Returns false when the browser refused the write (storage full or disabled). The value then only lives in
     // memory for this page view, so callers must NOT report it as saved.
     setItem: (key, val) => {
-      if (typeof localStorage !== 'undefined') {
+      if (hasWebStorage('localStorage')) {
         try {
-          localStorage.setItem(key, val);
+          window.localStorage.setItem(key, val);
           return true;
         } catch (e) {
           memoryStore[key] = String(val);
@@ -42,8 +44,8 @@ const StorageManager = (() => {
       return true;
     },
     removeItem: (key) => {
-      if (typeof localStorage !== 'undefined') {
-        try { localStorage.removeItem(key); return; } catch (e) {}
+      if (hasWebStorage('localStorage')) {
+        try { window.localStorage.removeItem(key); return; } catch (e) {}
       }
       delete memoryStore[key];
     }
@@ -187,6 +189,9 @@ const StorageManager = (() => {
       if (!parsed || !parsed.classData || !Array.isArray(parsed.classData.students)) return null;
       if (ownerEmail && String(parsed.email || '').toLowerCase() !== ownerEmail) return null;
       if (!Array.isArray(parsed.tasks)) parsed.tasks = [];
+      ['teacherSignature', 'principalSignature'].forEach((k) => {
+        if (parsed.classData[k] !== undefined && !isValidSignature(parsed.classData[k])) delete parsed.classData[k];
+      });
       return parsed;
     } catch (e) {
       console.warn('Failed parsing stored sandbox:', key, e);
@@ -484,6 +489,20 @@ const StorageManager = (() => {
   }
 
   /**
+   * Removes the gradebook and tasks stored for one account (used when that account is deleted).
+   */
+  function clearAccountData(user) {
+    if (!user) return false;
+    try {
+      storage.removeItem(getUserSandboxKey(user));
+      storage.removeItem(getLegacySandboxKey(user));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /**
    * Adds an academic study task directly into the user's isolated sandbox
    */
   function addTask(user, taskData) {
@@ -575,6 +594,118 @@ const StorageManager = (() => {
     return fresh;
   }
 
+  // -------------------------------------------------------------------------
+  // JSON restore: validate and repair a backup before it can replace the class
+  // (same limits as app_backend.sanitize_class_data in the Streamlit edition)
+  // -------------------------------------------------------------------------
+  const MAX_STUDENTS = 500;
+  const MAX_SUBJECTS = 40;
+  const SIGNATURE_PATTERN = /^data:image\/png;base64,[A-Za-z0-9+/=]{20,400000}$/;
+
+  /** Only a real PNG data URL is accepted as a signature image (it is later used as an <img src>). */
+  function isValidSignature(value) {
+    return typeof value === 'string' && SIGNATURE_PATTERN.test(value);
+  }
+
+  function cleanText(value, limit, fallback = '') {
+    if (typeof value !== 'string' && typeof value !== 'number') return fallback;
+    const text = String(value).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, limit);
+    return text || fallback;
+  }
+
+  function cleanNumber(value, min, max, fallback) {
+    const n = typeof value === 'number' ? value : (typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, n));
+  }
+
+  /**
+   * Returns a safe class object, or null when the input does not describe a class at all.
+   * Unknown fields are dropped; numbers are clamped; text is trimmed and length-limited.
+   */
+  function normalizeClassData(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Array.isArray(raw.students)) return null;
+    const fallback = DEFAULT_INITIAL_CLASS;
+    const cls = {
+      id: cleanText(raw.id, 60, 'cls_' + Date.now()),
+      name: cleanText(raw.name, 120, 'Imported Class'),
+      academicYear: cleanText(raw.academicYear, 40, fallback.academicYear),
+      term: cleanText(raw.term, 120, fallback.term),
+      schoolName: cleanText(raw.schoolName, 120, fallback.schoolName),
+      schoolMotto: cleanText(raw.schoolMotto, 160, fallback.schoolMotto),
+      schoolAddress: cleanText(raw.schoolAddress, 200, ''),
+      principalName: cleanText(raw.principalName, 120, ''),
+      teacherName: cleanText(raw.teacherName, 120, ''),
+      gradingSystem: ['standard', 'us', 'cbse', 'uk'].includes(raw.gradingSystem) ? raw.gradingSystem : 'standard',
+      passingPercentage: cleanNumber(raw.passingPercentage, 1, 100, 40),
+      enableWeights: raw.enableWeights === true,
+      reportCardTemplate: ['ivy', 'modern', 'stem'].includes(raw.reportCardTemplate) ? raw.reportCardTemplate : 'ivy',
+      students: []
+    };
+    if (isValidSignature(raw.teacherSignature)) cls.teacherSignature = raw.teacherSignature;
+    if (isValidSignature(raw.principalSignature)) cls.principalSignature = raw.principalSignature;
+
+    raw.students.slice(0, MAX_STUDENTS).forEach((st, idx) => {
+      if (!st || typeof st !== 'object' || Array.isArray(st)) return;
+      const student = {
+        id: cleanText(st.id, 60, 'std_' + Date.now() + '_' + idx),
+        name: cleanText(st.name, 120, `Student ${idx + 1}`),
+        rollNo: cleanText(st.rollNo, 40, `R-${idx + 1}`),
+        className: cleanText(st.className, 60, cls.name),
+        term: cleanText(st.term, 120, cls.term),
+        behavior: {
+          conduct: cleanText(st.behavior && st.behavior.conduct, 8, 'A'),
+          effort: cleanText(st.behavior && st.behavior.effort, 8, 'A'),
+          teamwork: cleanText(st.behavior && st.behavior.teamwork, 8, 'A')
+        },
+        subjects: []
+      };
+      if (typeof st.schoolName === 'string' && st.schoolName.trim()) student.schoolName = cleanText(st.schoolName, 120);
+      const att = st.attendance;
+      if (att && typeof att === 'object') {
+        const present = cleanNumber(att.present, 0, 366, NaN);
+        const total = cleanNumber(att.total, 1, 366, NaN);
+        if (Number.isFinite(present) && Number.isFinite(total) && present <= total) {
+          student.attendance = { present, total, percentage: Math.floor((present / total) * 1000 + 0.5 + 1e-9) / 10 };
+        }
+      }
+      const seenIds = new Set();
+      (Array.isArray(st.subjects) ? st.subjects : []).slice(0, MAX_SUBJECTS).forEach((sub, sIdx) => {
+        if (!sub || typeof sub !== 'object' || Array.isArray(sub)) return;
+        let id = Number.isInteger(sub.id) && sub.id > 0 ? sub.id : sIdx + 1;
+        while (seenIds.has(id)) id++;
+        seenIds.add(id);
+        const max = cleanNumber(sub.max, 0.01, 100000, 100);
+        const hasMarks = sub.obtained !== '' && sub.obtained !== null && sub.obtained !== undefined;
+        student.subjects.push({
+          id,
+          name: cleanText(sub.name, 80, `Subject ${sIdx + 1}`),
+          obtained: hasMarks ? cleanNumber(sub.obtained, 0, max, '') : '',
+          max,
+          credits: cleanNumber(sub.credits, 0.1, 20, 1)
+        });
+      });
+      if (student.subjects.length === 0) student.subjects.push({ id: 1, name: 'Subject 1', obtained: '', max: 100, credits: 1 });
+      cls.students.push(student);
+    });
+    return cls.students.length ? cls : null;
+  }
+
+  /** Parse and sanitise a JSON backup produced by the "JSON Backup" button. */
+  function importClassFromJSON(text) {
+    let parsed;
+    try {
+      parsed = JSON.parse(String(text).replace(/^﻿/, ''));
+    } catch (e) {
+      return { success: false, error: 'That file is not valid JSON.' };
+    }
+    const classData = normalizeClassData(parsed);
+    if (!classData) {
+      return { success: false, error: 'That JSON file is not a class backup (it needs a "students" list with at least one student).' };
+    }
+    return { success: true, classData, count: classData.students.length };
+  }
+
   /**
    * Quote one CSV cell (RFC 4180) and neutralise spreadsheet formula injection.
    */
@@ -629,6 +760,7 @@ const StorageManager = (() => {
     createInitialSandboxForUser,
     loadUserDataForAccount,
     saveUserDataForAccount,
+    clearAccountData,
     getTasks,
     addTask,
     toggleTask,
@@ -636,6 +768,9 @@ const StorageManager = (() => {
     loadActiveClass,
     saveActiveClass,
     resetToDefault,
+    isValidSignature,
+    normalizeClassData,
+    importClassFromJSON,
     exportRosterToCSV
   };
 })();

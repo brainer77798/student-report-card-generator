@@ -11,9 +11,15 @@
  * - Forgot Password & Self-Service Password Reset flow
  * - Pre-seeded demo credentials for instant evaluation
  * - Cross-environment support (Browser LocalStorage + Node.js memory fallback)
+ *
+ * This is the LOCAL account store that existed before cloud accounts. New accounts are created in Supabase
+ * (js/cloud-auth.js); these records keep working for existing users, can be upgraded to a cloud account
+ * (js/account.js) and are kept as a backup after the upgrade (`migratedTo` marks the move).
  */
 
 const AuthManager = (() => {
+  // True only in a real browser page: touching the bare `localStorage` global in Node 25+ prints an ExperimentalWarning
+  const hasWebStorage = (name) => { try { return typeof window !== 'undefined' && !!window[name]; } catch (e) { return false; } };
   const STORAGE_USERS_KEY = 'gradeapp_auth_users_v2';
   const STORAGE_SESSION_KEY = 'gradeapp_auth_session_v2';
   const STORAGE_OTP_KEY = 'gradeapp_auth_otps_v2';
@@ -40,40 +46,40 @@ const AuthManager = (() => {
   // Per-tab storage for sessions created without "remember me" (sessionStorage in a browser)
   const tabStorage = {
     getItem: (key) => {
-      if (typeof sessionStorage !== 'undefined') {
-        try { return sessionStorage.getItem(key); } catch (e) {}
+      if (hasWebStorage('sessionStorage')) {
+        try { return window.sessionStorage.getItem(key); } catch (e) {}
       }
       return tabMemory[key] || null;
     },
     setItem: (key, val) => {
-      if (typeof sessionStorage !== 'undefined') {
-        try { sessionStorage.setItem(key, val); return; } catch (e) {}
+      if (hasWebStorage('sessionStorage')) {
+        try { window.sessionStorage.setItem(key, val); return; } catch (e) {}
       }
       tabMemory[key] = String(val);
     },
     removeItem: (key) => {
-      if (typeof sessionStorage !== 'undefined') {
-        try { sessionStorage.removeItem(key); } catch (e) {}
+      if (hasWebStorage('sessionStorage')) {
+        try { window.sessionStorage.removeItem(key); } catch (e) {}
       }
       delete tabMemory[key];
     }
   };
   const storage = {
     getItem: (key) => {
-      if (typeof localStorage !== 'undefined') {
-        try { return localStorage.getItem(key); } catch (e) {}
+      if (hasWebStorage('localStorage')) {
+        try { return window.localStorage.getItem(key); } catch (e) {}
       }
       return memoryStore[key] || null;
     },
     setItem: (key, val) => {
-      if (typeof localStorage !== 'undefined') {
-        try { localStorage.setItem(key, val); return; } catch (e) {}
+      if (hasWebStorage('localStorage')) {
+        try { window.localStorage.setItem(key, val); return; } catch (e) {}
       }
       memoryStore[key] = String(val);
     },
     removeItem: (key) => {
-      if (typeof localStorage !== 'undefined') {
-        try { localStorage.removeItem(key); return; } catch (e) {}
+      if (hasWebStorage('localStorage')) {
+        try { window.localStorage.removeItem(key); return; } catch (e) {}
       }
       delete memoryStore[key];
     }
@@ -293,6 +299,9 @@ const AuthManager = (() => {
     const user = users.find(u => u.email.toLowerCase() === cleanEmail);
     if (!user) {
       return { success: false, error: 'No account found with this email address. Please check spelling or create an account.' };
+    }
+    if (user.migratedTo) {
+      return { success: false, migrated: true, error: 'This account now signs in as a cloud account. Use the same email and your cloud password.' };
     }
 
     const now = Date.now();
@@ -658,7 +667,7 @@ const AuthManager = (() => {
       if (!session) continue;
       const alive = session.email && Date.parse(session.expiresAt) > Date.now();
       const user = alive ? getUsers().find(u => u.email.toLowerCase() === String(session.email).toLowerCase()) : null;
-      if (!user || !user.isVerified || user.id !== session.userId) {
+      if (!user || !user.isVerified || user.migratedTo || user.id !== session.userId) {
         store.removeItem(STORAGE_SESSION_KEY);
         continue;
       }
@@ -673,6 +682,27 @@ const AuthManager = (() => {
     return true;
   }
 
+  /**
+   * Records that this local account was upgraded to a cloud account. The local record and its gradebook are
+   * kept as a backup; the account can no longer be used for local sign-in.
+   */
+  function markMigrated(email, cloudUserId) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const users = getUsers();
+    const user = users.find(u => u.email.toLowerCase() === cleanEmail);
+    if (!user || !cloudUserId) return false;
+    user.migratedTo = String(cloudUserId);
+    user.migratedAt = new Date().toISOString();
+    saveUsers(users);
+    return true;
+  }
+
+  /** The local record for an e-mail address (demo accounts included), or null. */
+  function findLocalAccount(email) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    return getUsers().find(u => u.email.toLowerCase() === cleanEmail) || null;
+  }
+
   return {
     signIn,
     signUp,
@@ -685,6 +715,8 @@ const AuthManager = (() => {
     verifyOTP,
     confirmEmailVerification,
     resetPassword,
+    markMigrated,
+    findLocalAccount,
     hashPassword,
     derivePasswordHash,
     validatePassword,

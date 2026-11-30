@@ -97,6 +97,37 @@ class TestParityWithWebApp(unittest.TestCase):
             self.assertEqual(rep["insights"]["weakness_tip"], row["tip"], where)
 
 
+    @unittest.skipUnless(NODE, "node is required for web-app parity checks")
+    def test_verification_codes_match_calculator_js(self):
+        students = [
+            {"name": "Alex Chen", "rollNo": "2026-CS-101", "subjects": [{"name": "Maths", "obtained": 88, "max": 100, "credits": 4}, {"name": "Physics", "obtained": 72.5, "max": 100, "credits": 3}]},
+            {"name": "  ALEX chen ", "rollNo": "2026-CS-101", "subjects": [{"name": "maths", "obtained": 88, "max": 100, "credits": 4}, {"name": "Physics", "obtained": 72.5, "max": 100, "credits": 3}]},
+            {"name": "Zed", "rollNo": "Z-9", "subjects": [{"name": "Only", "obtained": 2.675, "max": 3, "credits": 1.25}]},
+        ]
+        js = run_node(
+            "const C=require('./js/calculator.js');const input=JSON.parse(require('fs').readFileSync(0,'utf8'));"
+            "console.log(JSON.stringify(input.map(s=>C.generateReportCard(s,s.subjects,{systemKey:'standard',passingPercentage:40}).verificationCode)));",
+            students,
+        )
+        py = [ab.evaluate_student_report(copy.deepcopy(s), system_key="standard", passing_pct=40.0)["verification_code"] for s in students]
+        self.assertEqual(py, js)
+        self.assertEqual(py[0], py[1], "case and padding of the name do not change the code")
+        self.assertNotEqual(py[0], py[2])
+
+    @unittest.skipUnless(NODE, "node is required for web-app parity checks")
+    def test_qr_symbols_match_qrcode_js(self):
+        import qr_encoder
+
+        texts = ["REP-AB12-CD34-EF56", "https://example.edu/verify?code=REP-5E01-FDB3-108B", "Zoë · 山田 · ✓", "x" * 120]
+        js = run_node(
+            "const Q=require('./js/qrcode.js');const texts=JSON.parse(require('fs').readFileSync(0,'utf8'));"
+            "console.log(JSON.stringify(texts.map(t=>Q.generateQRCodeSVG(t,100,'#0f172a','#ffffff','M'))));",
+            texts,
+        )
+        for text, expected in zip(texts, js):
+            self.assertEqual(qr_encoder.qr_svg(text, 100, "#0f172a", "#ffffff", "M"), expected, text[:30])
+
+
 class TestGradingEngine(unittest.TestCase):
     def test_tier_boundaries(self):
         self.assertEqual(ab.get_grade_tier(90, "standard")["grade"], "A+")

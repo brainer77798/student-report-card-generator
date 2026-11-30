@@ -11,6 +11,26 @@
  */
 
 const GradeCalculator = (() => {
+  // SHA-256 for the tamper-evident verification code (js/sha256.js in the browser, require() in Node)
+  const Hasher = (typeof Sha256 !== 'undefined')
+    ? Sha256
+    : (typeof require === 'function' ? require('./sha256.js') : null);
+
+  /**
+   * Round half-up to `digits` decimals (2.675 -> 2.68). Number.prototype.toFixed rounds the binary
+   * value (2.675 is stored as 2.67499999...), which showed one cent too little in GPAs and averages.
+   * app_backend.round_half_up uses the very same formula so both engines always agree.
+   */
+  function roundHalfUp(value, digits = 2) {
+    const factor = Math.pow(10, digits);
+    return Math.floor(value * factor + 0.5 + 1e-9) / factor;
+  }
+
+  /** Number as text for the verification code: 2 decimals, trailing zeros dropped (88, 72.5, 66.55). */
+  function canonicalNumber(value) {
+    return roundHalfUp(Number(value) || 0, 2).toFixed(2).replace(/\.?0+$/, '');
+  }
+
   // 1. Grading Scale Systems
   const GRADING_SYSTEMS = {
     us: {
@@ -96,7 +116,7 @@ const GradeCalculator = (() => {
       return { hasTarget: false, message: 'Currently at peak grade tier.' };
     }
     const nextTier = higherTiers[0];
-    const deficit = parseFloat((nextTier.min - clamped).toFixed(2));
+    const deficit = roundHalfUp(nextTier.min - clamped, 2);
     return {
       hasTarget: true,
       nextGrade: nextTier.grade,
@@ -110,19 +130,25 @@ const GradeCalculator = (() => {
    * Evaluate single subject with optional weighting / credits
    */
   function evaluateSubject(marksObtained, maxMarks = 100, credits = 1.0, passThresholdPct = DEFAULT_PASSING_PERCENTAGE, systemKey = 'standard') {
-    const obtained = parseFloat(marksObtained) || 0;
-    const max = parseFloat(maxMarks) || 100;
-    const creditWeight = Math.max(0.1, parseFloat(credits) || 1.0);
-    const percentage = max > 0 ? (obtained / max) * 100 : 0;
+    // A blank / unreadable maximum falls back to 100, but an explicit 0 (or negative) stays invalid:
+    // that subject scores 0% and cannot pass instead of silently becoming "out of 100".
+    const parsedMax = parseFloat(maxMarks);
+    const max = Number.isFinite(parsedMax) ? parsedMax : 100;
+    const parsedObtained = parseFloat(marksObtained);
+    const rawObtained = Number.isFinite(parsedObtained) ? parsedObtained : 0;
+    const obtained = max > 0 ? Math.min(Math.max(0, rawObtained), max) : 0;
+    const parsedCredits = parseFloat(credits);
+    const creditWeight = Math.max(0.1, Number.isFinite(parsedCredits) ? parsedCredits : 1.0);
+    const percentage = max > 0 ? roundHalfUp((obtained / max) * 100, 2) : 0;
     const gradeInfo = getGradeInfo(percentage, systemKey);
-    const isPassed = percentage >= passThresholdPct;
+    const isPassed = max > 0 && percentage >= passThresholdPct;
     const nextTarget = getNextGradeTarget(percentage, systemKey);
 
     return {
-      obtained: parseFloat(obtained.toFixed(2)),
-      max: parseFloat(max.toFixed(2)),
+      obtained: roundHalfUp(obtained, 2),
+      max: roundHalfUp(max, 2),
       credits: creditWeight,
-      percentage: parseFloat(percentage.toFixed(2)),
+      percentage,
       grade: gradeInfo.grade,
       gpa: gradeInfo.gpa,
       label: gradeInfo.label,
@@ -158,7 +184,7 @@ const GradeCalculator = (() => {
     // Attach personal mean deviation to all subjects
     const withDeviation = evaluatedSubjects.map(s => ({
       ...s,
-      deviation: parseFloat((s.percentage - overallPercentage).toFixed(2))
+      deviation: roundHalfUp(s.percentage - overallPercentage, 2)
     }));
 
     if (withDeviation.length === 1) {
@@ -201,7 +227,7 @@ const GradeCalculator = (() => {
       highestPercentage: maxPct,
       lowestPercentage: minPct,
       isUniform,
-      spread: parseFloat((maxPct - minPct).toFixed(2)),
+      spread: roundHalfUp(maxPct - minPct, 2),
       subjectsWithDeviation: withDeviation,
       recommendations
     };
@@ -243,13 +269,20 @@ const GradeCalculator = (() => {
     if (failedCount === 1) {
       return `Good overall effort, but supplemental attention is required in ${weakestSub} to satisfy all advancement criteria. Revision of basic fundamentals is recommended.`;
     }
+    if (tone === 'rigorous') {
+      return `Cumulative average stands at ${Number(overallPercentage).toFixed(2)}%. Rigorous analytical drilling in ${weakestSub} is expected before next term.`;
+    }
 
     if (overallPercentage >= 90) {
       if (tone === 'encouraging') {
         return `A truly stellar academic performance! Your outstanding dedication, creative thinking, and brilliant flair in ${strongestSub} set an inspiring benchmark for the class.`;
       }
       return `Outstanding academic record. Demonstrates mastery across all evaluated competencies. Highly commended for intellectual curiosity and leadership.`;
-    } else if (overallPercentage >= 80) {
+    }
+    if (tone === 'encouraging') {
+      return `Demonstrates inspiring momentum especially in ${strongestSub}. Focused dedication will unlock even higher milestones!`;
+    }
+    if (overallPercentage >= 80) {
       return `Commendable academic standing with impressive depth in ${strongestSub}. Continued focus on ${weakestSub} will position the student for top honors.`;
     } else if (overallPercentage >= 70) {
       return `Solid and steady progress throughout the term. Demonstrates good conceptual clarity. With disciplined revision in ${weakestSub}, higher tiers are well within reach.`;
@@ -257,9 +290,28 @@ const GradeCalculator = (() => {
       return `Satisfactory performance. The student has shown capability, but greater consistency and homework completion will elevate results significantly.`;
     } else if (overallPercentage >= 50) {
       return `Meets standard passing benchmark. A structured study timetable and active participation in class discussions are recommended for the coming term.`;
-    } else {
-      return `Passing marginally. Immediate remedial tutoring and focused practice in core areas are strongly urged before subsequent evaluations.`;
     }
+    return `Passing marginally. Immediate remedial tutoring and focused practice in core areas are strongly urged before subsequent evaluations.`;
+  }
+
+  /**
+   * Tamper-evident verification code: a SHA-256 fingerprint of the student's identity, the grading
+   * scale and every subject's marks. The same record always gives the same code (no year / clock in it),
+   * and changing any mark, name or roll number changes it. app_backend.compute_verification_code builds
+   * the identical canonical string, so web app and Streamlit edition print the same code.
+   */
+  function computeVerificationCode(studentInfo, evaluatedSubjects, overallPercentage, systemKey) {
+    const canonical = [
+      String((studentInfo && studentInfo.rollNo) || '').trim(),
+      String((studentInfo && studentInfo.name) || '').trim().toLowerCase(),
+      systemKey || 'standard',
+      canonicalNumber(overallPercentage),
+      (evaluatedSubjects || []).map(s =>
+        `${String(s.name).trim().toLowerCase()}=${canonicalNumber(s.obtained)}/${canonicalNumber(s.max)}x${canonicalNumber(s.credits)}`
+      ).join(';')
+    ].join('|');
+    const digest = Hasher ? Hasher.hex(canonical).toUpperCase() : '000000000000';
+    return `REP-${digest.slice(0, 4)}-${digest.slice(4, 8)}-${digest.slice(8, 12)}`;
   }
 
   /**
@@ -294,18 +346,18 @@ const GradeCalculator = (() => {
 
       return {
         id: sub.id || index + 1,
-        name: sub.name ? sub.name.trim() : `Subject ${index + 1}`,
+        name: (sub.name && String(sub.name).trim()) || `Subject ${index + 1}`,
         ...evalData
       };
     });
 
-    const overallPercentage = totalMax > 0 
-      ? parseFloat(((totalObtained / totalMax) * 100).toFixed(2)) 
+    const overallPercentage = totalMax > 0
+      ? roundHalfUp((totalObtained / totalMax) * 100, 2)
       : 0;
 
     const overallGradeInfo = getGradeInfo(overallPercentage, systemKey);
-    const weightedGpa = totalCredits > 0 
-      ? parseFloat((totalWeightedPoints / totalCredits).toFixed(2)) 
+    const weightedGpa = totalCredits > 0
+      ? roundHalfUp(totalWeightedPoints / totalCredits, 2)
       : 0.0;
 
     // Determination of Pass/Fail/Distinction
@@ -313,7 +365,12 @@ const GradeCalculator = (() => {
     let statusClass = 'status-passed';
     let statusBadge = 'Passed';
 
-    if (overallPercentage >= 75 && failedSubjectsCount === 0) {
+    if (evaluatedSubjects.length === 0) {
+      // Nothing entered yet: not a failure, just not gradable (same wording as the Streamlit edition)
+      status = 'NO SUBJECTS';
+      statusClass = 'status-warning';
+      statusBadge = 'No subjects';
+    } else if (overallPercentage >= 75 && failedSubjectsCount === 0) {
       status = 'PASSED WITH DISTINCTION';
       statusClass = 'status-distinction';
       statusBadge = 'Distinction';
@@ -338,16 +395,12 @@ const GradeCalculator = (() => {
     const strongestName = insights.strongest.map(s => s.name).join(', ') || 'N/A';
     const weakestName = insights.weakest.map(s => s.name).join(', ') || 'N/A';
 
-    const teacherRemarks = generateTeacherRemarks(
-      overallPercentage,
-      failedSubjectsCount,
-      strongestName,
-      weakestName,
-      tone
-    );
+    const teacherRemarks = evaluatedSubjects.length === 0
+      ? 'Add subjects and marks to generate evaluative remarks.'
+      : generateTeacherRemarks(overallPercentage, failedSubjectsCount, strongestName, weakestName, tone);
 
-    // Generate unique verification code
-    const verificationCode = `REP-${new Date().getFullYear()}-${Math.abs((studentInfo.rollNo || '00').split('').reduce((a, b) => a + b.charCodeAt(0), 0) * 89 + Math.floor(overallPercentage * 13)).toString(36).toUpperCase()}`;
+    // Deterministic, tamper-evident verification code (SHA-256 of identity + marks)
+    const verificationCode = computeVerificationCode(studentInfo || {}, evaluatedSubjects, overallPercentage, systemKey);
 
     return {
       student: {
@@ -358,14 +411,14 @@ const GradeCalculator = (() => {
         term: studentInfo.term?.trim() || 'Annual Term 2026',
         schoolName: studentInfo.schoolName?.trim() || 'Apex International Academy',
         date: studentInfo.date || new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }),
-        attendance: studentInfo.attendance || { present: 95, total: 100, percentage: 95.0 },
+        attendance: studentInfo.attendance || null,
         behavior: studentInfo.behavior || { conduct: 'A', effort: 'A', teamwork: 'B+' }
       },
       subjects: evaluatedSubjects,
       summary: {
-        totalObtained: parseFloat(totalObtained.toFixed(2)),
-        totalMax: parseFloat(totalMax.toFixed(2)),
-        totalCredits: parseFloat(totalCredits.toFixed(1)),
+        totalObtained: roundHalfUp(totalObtained, 2),
+        totalMax: roundHalfUp(totalMax, 2),
+        totalCredits: roundHalfUp(totalCredits, 1),
         overallPercentage,
         overallGrade: overallGradeInfo.grade,
         overallLabel: overallGradeInfo.label,
@@ -374,7 +427,7 @@ const GradeCalculator = (() => {
         status,
         statusBadge,
         statusClass,
-        isPassed: failedSubjectsCount === 0 && overallPercentage >= passThresholdPct,
+        isPassed: evaluatedSubjects.length > 0 && failedSubjectsCount === 0 && overallPercentage >= passThresholdPct,
         failedSubjectsCount,
         subjectCount: evaluatedSubjects.length,
         systemKey,
@@ -386,68 +439,80 @@ const GradeCalculator = (() => {
     };
   }
 
+  /** Grades of a scale from best to worst, e.g. ['A+','A','B','C','D','E','F'] or ['1st','2:1','2:2','3rd','Fail']. */
+  function getGradeOrder(systemKey = 'standard') {
+    const scale = GRADING_SYSTEMS[systemKey] || GRADING_SYSTEMS.standard;
+    return scale.tiers.map(t => t.grade);
+  }
+
   /**
    * CLASSROOM / COHORT ANALYTICS
-   * Computes aggregated statistical metrics across a list of student records
+   * Computes aggregated statistical metrics across a list of student records.
+   *  - Students with no subjects yet (status NO SUBJECTS) are listed but not graded: they do not
+   *    drag the average down, count as failures or take a rank.
+   *  - Ties share a rank (competition ranking: 1, 2, 2, 4) and percentile = share of the graded class
+   *    scoring at or below the student.
+   *  - gradeDistribution has an entry for every grade of the active scale (zero-filled).
    */
-  function computeCohortAnalytics(studentReports) {
+  function computeCohortAnalytics(studentReports, systemKey = 'standard') {
+    const gradeOrder = getGradeOrder(systemKey);
+    const zeroDistribution = () => gradeOrder.reduce((acc, g) => { acc[g] = 0; return acc; }, {});
+
     if (!studentReports || studentReports.length === 0) {
       return {
         studentCount: 0,
+        gradedCount: 0,
         classAverage: 0,
         classMedian: 0,
         passRate: 0,
         highestScore: 0,
         lowestScore: 0,
         distinctionCount: 0,
-        gradeDistribution: {},
-        topPerformers: []
+        gradeOrder,
+        gradeDistribution: zeroDistribution(),
+        topPerformers: [],
+        rankedStudents: []
       };
     }
 
-    const percentages = studentReports.map(r => r.summary.overallPercentage).sort((a, b) => a - b);
-    const sum = percentages.reduce((acc, v) => acc + v, 0);
-    const avg = parseFloat((sum / percentages.length).toFixed(2));
+    const graded = studentReports.filter(r => r.summary.status !== 'NO SUBJECTS');
+    const pending = studentReports.filter(r => r.summary.status === 'NO SUBJECTS');
+    const gradeDistribution = zeroDistribution();
 
-    // Median calculation
-    const mid = Math.floor(percentages.length / 2);
-    const median = percentages.length % 2 !== 0
-      ? percentages[mid]
-      : parseFloat(((percentages[mid - 1] + percentages[mid]) / 2).toFixed(2));
-
-    // Pass count & distinctions
-    const passedCount = studentReports.filter(r => r.summary.isPassed).length;
-    const distinctionCount = studentReports.filter(r => r.summary.status.includes('DISTINCTION')).length;
-    const passRate = parseFloat(((passedCount / studentReports.length) * 100).toFixed(1));
-
-    // Grade distribution counts
-    const gradeDistribution = {};
-    studentReports.forEach(r => {
+    // Best first; Array.prototype.sort is stable so equal scores keep roster order
+    const sortedGraded = [...graded].sort((a, b) => b.summary.overallPercentage - a.summary.overallPercentage);
+    sortedGraded.forEach((r) => {
+      const pct = r.summary.overallPercentage;
+      r.summary.classRank = 1 + sortedGraded.filter(o => o.summary.overallPercentage > pct).length;
+      r.summary.totalInCohort = sortedGraded.length;
+      r.summary.percentile = roundHalfUp((sortedGraded.filter(o => o.summary.overallPercentage <= pct).length / sortedGraded.length) * 100, 1);
       const g = r.summary.overallGrade;
       gradeDistribution[g] = (gradeDistribution[g] || 0) + 1;
     });
-
-    // Top performers
-    const sortedStudents = [...studentReports].sort((a, b) => b.summary.overallPercentage - a.summary.overallPercentage);
-
-    // Assign class rankings
-    sortedStudents.forEach((r, idx) => {
-      r.summary.classRank = idx + 1;
-      r.summary.totalInCohort = sortedStudents.length;
-      r.summary.percentile = parseFloat((((sortedStudents.length - idx) / sortedStudents.length) * 100).toFixed(1));
+    pending.forEach((r) => {
+      r.summary.classRank = null;
+      r.summary.totalInCohort = sortedGraded.length;
+      r.summary.percentile = null;
     });
+
+    const percentages = sortedGraded.map(r => r.summary.overallPercentage).sort((a, b) => a - b);
+    const n = percentages.length;
+    const sum = percentages.reduce((acc, v) => acc + v, 0);
+    const mid = Math.floor(n / 2);
 
     return {
       studentCount: studentReports.length,
-      classAverage: avg,
-      classMedian: median,
-      passRate,
-      highestScore: percentages[percentages.length - 1],
-      lowestScore: percentages[0],
-      distinctionCount,
+      gradedCount: n,
+      classAverage: n ? roundHalfUp(sum / n, 2) : 0,
+      classMedian: n === 0 ? 0 : (n % 2 !== 0 ? percentages[mid] : roundHalfUp((percentages[mid - 1] + percentages[mid]) / 2, 2)),
+      passRate: n ? roundHalfUp((graded.filter(r => r.summary.isPassed).length / n) * 100, 1) : 0,
+      highestScore: n ? percentages[n - 1] : 0,
+      lowestScore: n ? percentages[0] : 0,
+      distinctionCount: graded.filter(r => r.summary.status.includes('DISTINCTION')).length,
+      gradeOrder,
       gradeDistribution,
-      topPerformers: sortedStudents.slice(0, 3),
-      rankedStudents: sortedStudents
+      topPerformers: sortedGraded.slice(0, 3),
+      rankedStudents: [...sortedGraded, ...pending]
     };
   }
 
@@ -456,9 +521,12 @@ const GradeCalculator = (() => {
     DEFAULT_PASSING_PERCENTAGE,
     getGradeInfo,
     getNextGradeTarget,
+    getGradeOrder,
+    roundHalfUp,
     evaluateSubject,
     identifyStrongestAndWeakest,
     generateTeacherRemarks,
+    computeVerificationCode,
     generateReportCard,
     computeCohortAnalytics
   };

@@ -36,3 +36,7 @@ Desktop.ini
 # Python virtualenvs
 .venv/
 venv/
+
+# Supabase CLI local state
+supabase/.branches/
+supabase/.temp/

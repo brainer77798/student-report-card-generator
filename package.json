@@ -1,21 +1,23 @@
 {
   "name": "student-grade-report-card-generator",
-  "version": "1.0.0",
-  "description": "Student Grade & Report Card Generator with Strongest/Weakest Subject Analysis",
+  "version": "1.1.0",
+  "description": "Student Grade & Report Card Generator: web app, Streamlit edition and CLI with Strongest/Weakest Subject Analysis",
   "main": "js/app.js",
   "scripts": {
-    "start": "python -m http.server 3000 --bind 127.0.0.1",
-    "test:js": "node test_grade_calculator.js",
-    "test:py": "python -m unittest test_grade_generator",
+    "start": "node server.js",
+    "test:js": "node test_grade_calculator.js && node test_cloud_auth.js",
+    "test:py": "node scripts/run-python.js -m unittest test_grade_generator",
     "test": "npm run test:js && npm run test:py",
     "test:ui": "node test_web_ui.js",
-    "test:app": "python -m unittest test_app_backend test_streamlit_app",
+    "test:app": "node scripts/run-python.js -m unittest test_app_backend test_streamlit_app test_qr_encoder",
     "test:all": "npm test && npm run test:ui && npm run test:app",
-    "streamlit": "streamlit run streamlit_app.py",
-    "cli": "python grade_generator.py",
-    "cli:demo": "python grade_generator.py --demo"
+    "streamlit": "node scripts/run-python.js -m streamlit run streamlit_app.py",
+    "cli": "node scripts/run-python.js grade_generator.py",
+    "cli:demo": "node scripts/run-python.js grade_generator.py --demo",
+    "vendor:supabase": "node scripts/vendor-supabase.js"
   },
   "devDependencies": {
+    "@supabase/supabase-js": "^2.119.2",
     "jsdom": "^24.1.3"
   },
   "keywords": [
@@ -27,4 +29,3 @@
   "author": "Antigravity Assistant",
   "license": "MIT"
 }
-

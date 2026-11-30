@@ -32,11 +32,12 @@ import ssl
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from decimal import ROUND_HALF_UP, Decimal
 from email.message import EmailMessage
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import requests
+
+from qr_encoder import qr_svg as _real_qr_svg
 
 def default_db_path() -> str:
     """Set APEX_DB_PATH to a persistent volume in production; the temp dir is wiped on redeploys."""
@@ -172,12 +173,21 @@ def validate_subject_entry(name: str, obtained: float, max_marks: float, credits
     return None
 
 
-def _round_js(value: float, digits: int = 2) -> float:
-    """Round like JavaScript's Number.prototype.toFixed: exact binary value, ties go up.
+def round_half_up(value: float, digits: int = 2) -> float:
+    """Round half-up to `digits` decimals (2.675 -> 2.68).
 
-    Python's round() is half-to-even, which would show 9.62 where the web app shows 9.63.
+    Python's round() is half-to-even on the binary value (2.675 -> 2.67, 71.625 -> 71.62) and
+    Number.prototype.toFixed rounds the binary value too, which lost a cent in GPAs and averages.
+    This is exactly GradeCalculator.roundHalfUp in js/calculator.js (same formula, same IEEE doubles),
+    so the web app and this engine always print the same numbers.
     """
-    return float(Decimal(value).quantize(Decimal(1).scaleb(-digits), rounding=ROUND_HALF_UP))
+    if not math.isfinite(value):
+        return value
+    factor = 10 ** digits
+    return math.floor(value * factor + 0.5 + 1e-9) / factor
+
+
+_round_js = round_half_up  # historical name, still used by streamlit_app.py
 
 
 def _num(value: Any, default: float) -> float:
@@ -318,6 +328,34 @@ def _build_insights(subjects: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def _canonical_number(value: Any) -> str:
+    """2 decimals, trailing zeros dropped (88, 72.5, 66.55): same text as canonicalNumber() in calculator.js."""
+    return re.sub(r"\.?0+$", "", f"{round_half_up(_num(value, 0.0), 2):.2f}")
+
+
+def compute_verification_code(student: Dict[str, Any], evaluated_subjects: List[Dict[str, Any]], overall_pct: float, system_key: str = "standard") -> str:
+    """Tamper-evident code: a SHA-256 fingerprint of identity, grading scale and every subject's marks.
+
+    The same record always gives the same code (no year / clock in it) and changing any mark, name or roll
+    number changes it. The canonical string is built exactly like GradeCalculator.computeVerificationCode,
+    so the web app and the Streamlit edition print identical codes for identical data.
+    """
+    canonical = "|".join(
+        [
+            str(student.get("rollNo") or "").strip(),
+            str(student.get("name") or "").strip().lower(),
+            system_key or "standard",
+            _canonical_number(overall_pct),
+            ";".join(
+                f"{str(s['name']).strip().lower()}={_canonical_number(s['obtained'])}/{_canonical_number(s['max'])}x{_canonical_number(s['credits'])}"
+                for s in evaluated_subjects
+            ),
+        ]
+    )
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest().upper()
+    return f"REP-{digest[0:4]}-{digest[4:8]}-{digest[8:12]}"
+
+
 def evaluate_student_report(
     student: Dict[str, Any],
     system_key: str = "standard",
@@ -333,12 +371,12 @@ def evaluate_student_report(
     """
     evaluated: List[Dict[str, Any]] = []
     for idx, sub in enumerate(student.get("subjects") or [], start=1):
-        max_m = _num(sub.get("max"), 100.0)
-        if max_m <= 0:
-            max_m = 100.0
-        obt_m = min(max(0.0, _num(sub.get("obtained"), 0.0)), max_m)
+        # A blank / unreadable maximum falls back to 100, but an explicit 0 (or negative) stays invalid:
+        # that subject scores 0% and cannot pass instead of silently becoming "out of 100".
+        max_m = max(0.0, _num(sub.get("max"), 100.0))
+        obt_m = min(max(0.0, _num(sub.get("obtained"), 0.0)), max_m) if max_m > 0 else 0.0
         crd = max(0.1, _num(sub.get("credits"), 1.0))
-        pct = _round_js(obt_m / max_m * 100.0, 2)
+        pct = round_half_up(obt_m / max_m * 100.0, 2) if max_m > 0 else 0.0
         tier = get_grade_tier(pct, system_key)
         evaluated.append(
             {
@@ -352,7 +390,7 @@ def evaluate_student_report(
                 "gpa": tier["gpa"],
                 "max_gpa": tier["max_gpa"],
                 "label": tier["label"],
-                "is_passed": pct >= passing_pct,
+                "is_passed": max_m > 0 and pct >= passing_pct,
                 "next_tier": tier["next_tier"],
             }
         )
@@ -390,9 +428,7 @@ def evaluate_student_report(
     else:
         remarks = "Add subjects and marks to generate evaluative remarks."
 
-    roll_clean = re.sub(r"[^A-Za-z0-9]", "", str(student.get("rollNo") or "STD"))[:8] or "STD"
-    verif_hash = hashlib.sha256(f"{student.get('name', '')}:{roll_clean}:{overall_pct}".encode("utf-8")).hexdigest()[:6].upper()
-    verification_code = f"REP-{datetime.now().year}-{roll_clean}-{verif_hash}"
+    verification_code = compute_verification_code(student, evaluated, overall_pct, system_key)
 
     return {
         "student": {
@@ -423,25 +459,65 @@ def evaluate_student_report(
     }
 
 
+def _is_graded(report: Dict[str, Any]) -> bool:
+    return report["summary"].get("status") != "NO SUBJECTS"
+
+
+def rank_reports(reports: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Class rank and percentile per report (same order as `reports`).
+
+    Competition ranking: tied students share a rank (1, 2, 2, 4) and percentile is the share of the graded
+    class scoring at or below the student. Students with no subjects yet are not ranked (rank/percentile None).
+    """
+    scores = [r["summary"]["overall_percentage"] for r in reports if _is_graded(r)]
+    out: List[Dict[str, Any]] = []
+    for r in reports:
+        if not _is_graded(r):
+            out.append({"rank": None, "percentile": None})
+            continue
+        pct = r["summary"]["overall_percentage"]
+        out.append(
+            {
+                "rank": 1 + sum(1 for x in scores if x > pct),
+                "percentile": round_half_up(sum(1 for x in scores if x <= pct) / len(scores) * 100.0, 1),
+            }
+        )
+    return out
+
+
+def ordinal(n: int) -> str:
+    """1st, 2nd, 3rd, 4th ... 11th, 12th, 13th, 21st, 22nd, 101st."""
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
 def compute_cohort_analytics(reports: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Computes classroom cohort statistics (average, median, pass rate, distribution)."""
+    """Computes classroom cohort statistics (average, median, pass rate, distribution).
+
+    Students without any subject yet are counted in `count` but excluded from every statistic, so an empty
+    record no longer drags the class average down or counts as a failure (`graded_count` = students graded).
+    """
     if not reports:
-        return {"count": 0, "average": 0.0, "median": 0.0, "pass_rate": 0.0, "highest": 0.0, "lowest": 0.0, "grade_counts": {}}
-    scores = sorted(r["summary"]["overall_percentage"] for r in reports)
-    n = len(scores)
-    avg = round(sum(scores) / n, 2)
+        return {"count": 0, "graded_count": 0, "average": 0.0, "median": 0.0, "pass_rate": 0.0, "highest": 0.0, "lowest": 0.0, "grade_counts": {}}
+    graded = [r for r in reports if _is_graded(r)]
+    n = len(graded)
+    if n == 0:
+        return {"count": len(reports), "graded_count": 0, "average": 0.0, "median": 0.0, "pass_rate": 0.0, "highest": 0.0, "lowest": 0.0, "grade_counts": {}}
+    scores = sorted(r["summary"]["overall_percentage"] for r in graded)
+    avg = round_half_up(sum(scores) / n, 2)
     mid = n // 2
-    median = scores[mid] if n % 2 != 0 else round((scores[mid - 1] + scores[mid]) / 2.0, 2)
-    passed = sum(1 for r in reports if r["summary"]["is_passed"])
-    pass_rate = round((passed / n) * 100.0, 1)
+    median = scores[mid] if n % 2 != 0 else round_half_up((scores[mid - 1] + scores[mid]) / 2.0, 2)
+    passed = sum(1 for r in graded if r["summary"]["is_passed"])
+    pass_rate = round_half_up((passed / n) * 100.0, 1)
 
     grade_counts: Dict[str, int] = {}
-    for r in reports:
+    for r in graded:
         g = r["summary"]["overall_grade"]
         grade_counts[g] = grade_counts.get(g, 0) + 1
 
     return {
-        "count": n,
+        "count": len(reports),
+        "graded_count": n,
         "average": avg,
         "median": median,
         "pass_rate": pass_rate,
@@ -1062,6 +1138,11 @@ class GradeAppBackend:
         try:
             import streamlit as st
 
+            # Reading st.secrets without a secrets.toml makes older Streamlit releases draw a red
+            # "No secrets found" box on the page. load_if_toml_exists() is Streamlit's own silent probe.
+            probe = getattr(st.secrets, "load_if_toml_exists", None)
+            if callable(probe) and not probe():
+                return ""
             return str(st.secrets.get(name, "") or "").strip()
         except Exception:
             return ""
@@ -1810,34 +1891,12 @@ class GradeAppBackend:
 # =============================================================================
 
 def generate_qr_svg(payload: str, size: int = 84) -> str:
-    """Renders a deterministic QR-*style* verification stamp (decorative; it is not a scannable QR code).
+    """A real, phone-scannable QR code (ISO/IEC 18004) for the report card's verification payload.
 
-    The printed verification code next to it is the real reference.
+    Rendered by qr_encoder.py, the Python twin of js/qrcode.js (the tests prove both produce the same symbol).
     """
-    digest = hashlib.sha256(payload.encode("utf-8")).digest()
-    grid_n = 11
-    cell = size / grid_n
-    rects = []
-    # Corner finder patterns
-    finders = [(0, 0), (0, grid_n - 3), (grid_n - 3, 0)]
-    for fr, fc in finders:
-        rects.append(f'<rect x="{fc*cell:.1f}" y="{fr*cell:.1f}" width="{3*cell:.1f}" height="{3*cell:.1f}" fill="#0f172a"/>')
-        rects.append(f'<rect x="{(fc+0.6)*cell:.1f}" y="{(fr+0.6)*cell:.1f}" width="{1.8*cell:.1f}" height="{1.8*cell:.1f}" fill="#ffffff"/>')
-        rects.append(f'<rect x="{(fc+1.0)*cell:.1f}" y="{(fr+1.0)*cell:.1f}" width="{1.0*cell:.1f}" height="{1.0*cell:.1f}" fill="#0f172a"/>')
-
-    bit_idx = 0
-    for r in range(grid_n):
-        for c in range(grid_n):
-            in_finder = any(fr <= r < fr + 3 and fc <= c < fc + 3 for fr, fc in finders)
-            if in_finder:
-                continue
-            byte_val = digest[(bit_idx // 8) % len(digest)]
-            is_on = (byte_val >> (bit_idx % 8)) & 1
-            bit_idx += 1
-            if is_on:
-                rects.append(f'<rect x="{c*cell:.1f}" y="{r*cell:.1f}" width="{cell:.1f}" height="{cell:.1f}" fill="#0f172a"/>')
-
-    return f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 {size} {size}" style="background:#fff;padding:4px;border:1px solid #cbd5e1;border-radius:6px;">{"".join(rects)}</svg>'
+    svg = _real_qr_svg(payload, size)
+    return svg.replace("<svg ", '<svg style="background:#fff;padding:4px;border:1px solid #cbd5e1;border-radius:6px;" ', 1)
 
 
 def render_report_card_html(

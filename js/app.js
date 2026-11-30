@@ -28,11 +28,8 @@ document.addEventListener('DOMContentLoaded', () => {
     taskSearch: '',
     theme: localStorage.getItem('gradeapp_theme') || 'light',
     currentUser: initialUser,
-    teacherSignatureDataUrl: null,
-    principalSignatureDataUrl: null,
     searchFilter: '',
-    pendingAuthAction: null, // { email, purpose, code }
-    pendingOtpEmail: ''
+    otp: null // the sign-up, upgrade or password-recovery flow in progress (see initAuthUI)
   };
 
   // Helper to get currently active student
@@ -44,12 +41,12 @@ document.addEventListener('DOMContentLoaded', () => {
         rollNo: '2026-001',
         className: state.classData.name,
         term: state.classData.term,
-        attendance: { present: 95, total: 100, percentage: 95.0 },
         behavior: { conduct: 'A', effort: 'A', teamwork: 'A' },
+        // Marks start blank (= not entered yet) so nothing invented ever reaches a report card or the class average
         subjects: [
-          { id: 1, name: 'Mathematics', obtained: 85, max: 100, credits: 4 },
-          { id: 2, name: 'Science', obtained: 80, max: 100, credits: 4 },
-          { id: 3, name: 'English', obtained: 75, max: 100, credits: 3 }
+          { id: 1, name: 'Mathematics', obtained: '', max: 100, credits: 1 },
+          { id: 2, name: 'Science', obtained: '', max: 100, credits: 1 },
+          { id: 3, name: 'English', obtained: '', max: 100, credits: 1 }
         ]
       }];
       state.activeStudentIndex = 0;
@@ -106,6 +103,18 @@ document.addEventListener('DOMContentLoaded', () => {
   const signupRoleSelect = document.getElementById('signup-role');
   const signupRollGroup = document.getElementById('signup-roll-group');
   const otpBoxes = document.querySelectorAll('.otp-box');
+  const btnOtpChangeEmail = document.getElementById('btn-otp-change-email');
+  const cloudConfigBanner = document.getElementById('cloud-config-banner');
+  const upgradeForm = document.getElementById('upgrade-form');
+  const changePasswordForm = document.getElementById('change-password-form');
+  const deleteAccountForm = document.getElementById('delete-account-form');
+  const resetNewPasswordInput = document.getElementById('reset-new-password');
+  const resetPwFill = document.getElementById('reset-pw-fill');
+  const resetPwLabel = document.getElementById('reset-pw-label');
+  const menuUpgradeCloud = document.getElementById('menu-upgrade-cloud');
+  const menuDeleteAccount = document.getElementById('menu-delete-account');
+  const MODE_CLOUD = Account.CLOUD;
+  const MODE_LOCAL = Account.LOCAL;
 
   // Demo Login Chips
   const demoLoginFaculty = document.getElementById('demo-login-faculty');
@@ -201,6 +210,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const rcPrintBtn = document.getElementById('rc-print-btn');
   const rcCopyBtn = document.getElementById('rc-copy-btn');
   const rcExportJsonBtn = document.getElementById('rc-export-json-btn');
+  const rcRestoreJsonBtn = document.getElementById('rc-restore-json-btn');
+  const jsonFileInput = document.getElementById('json-file-input');
   const tplSelectDropdown = document.getElementById('template-select-dropdown');
   const remarksToneDropdown = document.getElementById('remarks-tone-dropdown');
 
@@ -248,8 +259,15 @@ document.addEventListener('DOMContentLoaded', () => {
   applyTheme(state.theme);
 
   // Initialize Auth State & UI
+  // Cloud accounts (Supabase). init() is synchronous; restoring a saved session is not, so the sign-in dialog
+  // waits for that check. Visitors who are not signed in start at the dialog; closing it browses as a guest.
+  const cloudStatus = CloudAuth.init();
+  if (cloudConfigBanner && !cloudStatus.configured) {
+    cloudConfigBanner.textContent = `⚠️ ${cloudStatus.error}`;
+    cloudConfigBanner.style.display = 'block';
+  }
   initAuthUI();
-  if (!state.currentUser) openAuthModal('auth-sub-signin'); // visitors start at the sign-in dialog; closing it browses as a guest
+  restoreCloudSession();
 
   // Initialize Application Data
   syncStudentDropdown();
@@ -369,14 +387,46 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     });
 
-    // Demo Account Instant Sign-Ins
-    // A demo sign-in can legitimately fail (locked after wrong passwords, or its password was reset): say so
+    // ---- shared helpers for the sign-in, sign-up, recovery and account screens -----------------------
+    // While a request runs, the button says what is happening and cannot be pressed twice.
+    function busy(button, label) {
+      if (!button) return () => {};
+      const original = button.textContent;
+      button.textContent = label;
+      button.disabled = true;
+      return () => { button.textContent = original; button.disabled = false; };
+    }
+
+    // Cloud codes are never shown on screen: they arrive by e-mail (the demo box stays hidden).
+    function showCloudOtpScreen(email, message) {
+      switchAuthSubpanel('auth-sub-otp');
+      if (otpInstructionText) {
+        otpInstructionText.textContent = `${message || ''} Enter the ${otpBoxes.length}-digit code sent to ${email}.`.trim();
+      }
+      if (otpDemoHintBox) otpDemoHintBox.style.display = 'none';
+      if (otpCodeHint) otpCodeHint.textContent = '------';
+      if (btnOtpGatewaySettings) btnOtpGatewaySettings.style.display = 'none';
+      if (btnOtpChangeEmail) btnOtpChangeEmail.style.display = '';
+      startResendCooldown(CloudAuth.RESEND_COOLDOWN_SECONDS);
+    }
+
+    function showResetStage() {
+      switchAuthSubpanel('auth-sub-reset');
+      ['reset-new-password', 'reset-confirm-password'].forEach((id) => {
+        const field = document.getElementById(id);
+        if (field) field.value = '';
+      });
+      if (resetNewPasswordInput) setTimeout(() => resetNewPasswordInput.focus(), 100);
+    }
+
+    // Demo Account Instant Sign-Ins (demo accounts are local accounts, so they always work offline)
     async function demoSignIn(email) {
-      const res = await AuthManager.signIn(email, 'Password123!', true);
+      const res = await Account.signIn(email, 'Password123!', true);
       if (!res.success) {
         showAuthAlert(res.error || 'The demo sign-in did not work. Its password may have been changed; use "Forgot Password".', 'danger');
         return;
       }
+      state.otp = null;
       handleSignInSuccess(res.user);
     }
 
@@ -384,36 +434,38 @@ document.addEventListener('DOMContentLoaded', () => {
     demoLoginStudent?.addEventListener('click', () => demoSignIn('student@apex.edu'));
     demoLoginAdmin?.addEventListener('click', () => demoSignIn('admin@apex.edu'));
 
-    // Sign In Form Submit
+    // Sign In: the account type is decided from the e-mail address (local or cloud)
     signinForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const email = document.getElementById('signin-email').value;
       const pw = document.getElementById('signin-password').value;
       const remember = document.getElementById('signin-remember').checked;
-
-      const submitBtn = document.getElementById('signin-submit-btn');
-      submitBtn.textContent = 'Verifying credentials...';
-      submitBtn.disabled = true;
-
-      const res = await AuthManager.signIn(email, pw, remember);
-      submitBtn.textContent = 'Sign In to Grade Studio →';
-      submitBtn.disabled = false;
-
+      const done = busy(document.getElementById('signin-submit-btn'), 'Verifying credentials...');
+      let res;
+      try {
+        res = await Account.signIn(email, pw, remember);
+      } finally {
+        done();
+      }
       if (!res.success) {
         if (res.requiresVerification) {
-          state.pendingOtpEmail = res.email;
-          state.pendingAuthAction = 'email_verification';
+          state.otp = { kind: 'verify-legacy', mode: MODE_LOCAL, email: res.email };
           showOtpScreen(res.email, res.otpCode, 'Email Verification', res.delivery);
+          return;
+        }
+        if (res.needsCode) {
+          state.otp = { kind: 'signup', mode: MODE_CLOUD, email: res.email };
+          showCloudOtpScreen(res.email, 'Your email address is not verified yet.');
           return;
         }
         showAuthAlert(res.error, 'danger');
         return;
       }
-
+      state.otp = null;
       handleSignInSuccess(res.user);
     });
 
-    // Sign Up Form Submit
+    // Create Account: always a cloud account (Supabase). The e-mailed code confirms the address.
     signupForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const name = document.getElementById('signup-name').value;
@@ -428,120 +480,302 @@ document.addEventListener('DOMContentLoaded', () => {
         showAuthAlert('Passwords do not match. Please ensure both fields are identical.', 'danger');
         return;
       }
-
-      const submitBtn = document.getElementById('signup-submit-btn');
-      submitBtn.textContent = 'Creating account...';
-      submitBtn.disabled = true;
-
-      const res = await AuthManager.signUp({ name, email, password: pw, role, institution: inst, rollNo });
-      submitBtn.textContent = 'Register & Request Security Code →';
-      submitBtn.disabled = false;
-
+      const done = busy(document.getElementById('signup-submit-btn'), 'Creating account...');
+      let res;
+      try {
+        res = await Account.signUp({ name, email, password: pw, role, institution: inst, rollNo });
+      } finally {
+        done();
+      }
       if (!res.success) {
         showAuthAlert(res.error, 'danger');
         return;
       }
-
-      state.pendingOtpEmail = res.email;
-      state.pendingAuthAction = 'email_verification';
-      showOtpScreen(res.email, res.otpCode, 'Account Verification', res.delivery);
+      if (res.user) {
+        state.otp = null;
+        handleSignInSuccess(res.user); // confirmation is turned off in Supabase: signed in straight away
+        return;
+      }
+      state.otp = { kind: 'signup', mode: MODE_CLOUD, email: res.email };
+      showCloudOtpScreen(res.email, res.message);
     });
 
-    // Forgot Password Request Submit via Official Third-Party Email Service Gateway
+    // Password recovery, step 1: the same generic answer for every address
     forgotForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const email = document.getElementById('forgot-email').value;
-      const submitBtn = document.getElementById('forgot-submit-btn');
-      submitBtn.textContent = 'Dispatching Verification Code via Gateway...';
-      submitBtn.disabled = true;
-
-      const res = await AuthManager.requestPasswordReset(email);
-      submitBtn.textContent = 'Dispatch Verification Code via Email Gateway →';
-      submitBtn.disabled = false;
-
+      const done = busy(document.getElementById('forgot-submit-btn'), 'Sending code...');
+      let res;
+      try {
+        res = await Account.requestReset(email);
+      } finally {
+        done();
+      }
       if (!res.success) {
         showAuthAlert(res.error, 'danger');
         return;
       }
-
-      state.pendingOtpEmail = res.email;
-      state.pendingAuthAction = 'password_reset';
-
-      showOtpScreen(res.email, res.otpCode, 'Password Reset', res.delivery);
+      state.otp = { kind: 'reset', mode: res.mode, email: res.email, verified: false, code: '' };
+      if (res.mode === MODE_LOCAL) {
+        showOtpScreen(res.email, res.otpCode, 'Password Reset', res.delivery);
+      } else {
+        showCloudOtpScreen(res.email, res.message);
+      }
     });
 
-    // OTP Form Submit
-    otpForm?.addEventListener('submit', (e) => {
+    // Step 2: check the code (sign-up, upgrade, legacy verification or password recovery)
+    otpForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      let enteredCode = '';
-      otpBoxes.forEach(b => enteredCode += b.value);
-
-      if (enteredCode.length !== 6) {
-        showAuthAlert('Please enter all 6 digits of your security code.', 'danger');
+      const flow = state.otp;
+      if (!flow) {
+        showAuthAlert('This code request has ended. Please start again.', 'danger');
         return;
       }
-
-      if (state.pendingAuthAction === 'email_verification') {
-        const verifyRes = AuthManager.confirmEmailVerification(state.pendingOtpEmail, enteredCode);
-        if (!verifyRes.success) {
-          showAuthAlert(verifyRes.error, 'danger');
+      const entered = Array.from(otpBoxes, (box) => box.value.trim()).join('');
+      if (entered.length !== otpBoxes.length) {
+        showAuthAlert(`Please enter all ${otpBoxes.length} digits of your code.`, 'danger');
+        return;
+      }
+      const done = busy(otpForm.querySelector('button[type="submit"]'), 'Verifying...');
+      try {
+        if (flow.kind === 'signup' || flow.kind === 'upgrade') {
+          const res = await Account.verifySignupCode({ email: flow.email, code: entered, upgrade: flow.kind === 'upgrade' });
+          if (!res.success) {
+            showAuthAlert(res.error, 'danger');
+            return;
+          }
+          state.otp = null;
+          showToast(res.upgraded ? `☁️ ${res.message}` : '✓ Email verified. Welcome!');
+          handleSignInSuccess(res.user);
           return;
         }
-        showToast('✓ Email successfully verified! Please sign in.');
-        switchAuthSubpanel('auth-sub-signin');
-        const signinEmailField = document.getElementById('signin-email');
-        if (signinEmailField) signinEmailField.value = state.pendingOtpEmail;
-        document.getElementById('signin-password')?.focus();
-      } else if (state.pendingAuthAction === 'password_reset') {
-        const check = AuthManager.verifyOTP(state.pendingOtpEmail, enteredCode, 'password_reset');
-        if (!check.valid) {
-          showAuthAlert(check.error, 'danger');
+        if (flow.kind === 'verify-legacy') {
+          const verifyRes = AuthManager.confirmEmailVerification(flow.email, entered);
+          if (!verifyRes.success) {
+            showAuthAlert(verifyRes.error, 'danger');
+            return;
+          }
+          state.otp = null;
+          showToast('✓ Email successfully verified! Please sign in.');
+          switchAuthSubpanel('auth-sub-signin');
+          const signinEmailField = document.getElementById('signin-email');
+          if (signinEmailField) signinEmailField.value = flow.email;
+          document.getElementById('signin-password')?.focus();
           return;
         }
-        state.verifiedOtpCode = enteredCode;
-        switchAuthSubpanel('auth-sub-reset');
+        if (flow.kind === 'reset') {
+          const check = await Account.verifyResetCode({ mode: flow.mode, email: flow.email, code: entered });
+          if (!check.success) {
+            showAuthAlert(check.error, 'danger');
+            return;
+          }
+          flow.verified = true;
+          if (flow.mode === MODE_LOCAL) flow.code = entered; // a local reset checks the code again at the last step
+          showResetStage();
+        }
+      } finally {
+        done();
       }
     });
 
-    // Resend: issues a new code (the old one stops working) and sends it again
+    // "Send a new code": the previous code stops working; cloud codes wait out Supabase's interval
     btnResendOtp?.addEventListener('click', async () => {
-      if (!state.pendingOtpEmail || !state.pendingAuthAction) return;
+      const flow = state.otp;
+      if (!flow) return;
       btnResendOtp.disabled = true;
       btnResendOtp.textContent = 'Sending...';
-      const res = await AuthManager.resendCode(state.pendingOtpEmail, state.pendingAuthAction);
+      let res;
+      if (flow.mode === MODE_CLOUD && (flow.kind === 'signup' || flow.kind === 'upgrade')) {
+        res = await Account.resendSignupCode(flow.email);
+      } else if (flow.mode === MODE_CLOUD) {
+        res = await Account.requestReset(flow.email);
+      } else if (flow.kind === 'reset') {
+        res = await AuthManager.resendCode(flow.email, 'password_reset');
+      } else {
+        res = await AuthManager.resendCode(flow.email, 'email_verification');
+      }
       if (!res.success) {
         showAuthAlert(res.error, 'danger');
-        startResendCooldown(5);
+        startResendCooldown(res.retryAfter || 5);
         return;
       }
-      showOtpScreen(res.email, res.otpCode, OTP_PURPOSE_TITLES[state.pendingAuthAction] || 'Verification', res.delivery);
-      showAuthAlert('A new code was issued. The previous code no longer works.', 'success');
+      if (flow.mode === MODE_CLOUD) {
+        showCloudOtpScreen(flow.email, res.message);
+        showAuthAlert('A new code was sent. The previous code no longer works.', 'success');
+      } else {
+        showOtpScreen(res.email, res.otpCode, flow.kind === 'reset' ? 'Password Reset' : 'Email Verification', res.delivery);
+        showAuthAlert('A new code was issued. The previous code no longer works.', 'success');
+      }
+    });
+
+    btnOtpChangeEmail?.addEventListener('click', () => {
+      const flow = state.otp;
+      state.otp = null;
+      if (flow && (flow.kind === 'signup' || flow.kind === 'upgrade')) {
+        switchAuthSubpanel(flow.kind === 'signup' ? 'auth-sub-signup' : 'auth-sub-upgrade');
+      } else {
+        switchAuthSubpanel('auth-sub-forgot');
+        const forgotEmailField = document.getElementById('forgot-email');
+        if (forgotEmailField && flow) forgotEmailField.value = flow.email;
+      }
     });
 
     btnOtpGatewaySettings?.addEventListener('click', () => openGatewaySettings());
 
-    // Reset Password Form Submit
+    // Password recovery, step 3: only reachable after a verified code in this tab
+    resetNewPasswordInput?.addEventListener('input', (e) => {
+      const evaluation = AuthManager.evaluatePasswordStrength(e.target.value);
+      if (resetPwFill && resetPwLabel) {
+        resetPwFill.style.width = `${evaluation.percentage}%`;
+        resetPwFill.style.backgroundColor = evaluation.color;
+        resetPwLabel.textContent = evaluation.label;
+        resetPwLabel.style.color = evaluation.color;
+      }
+    });
+
     resetPasswordForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
+      const flow = state.otp;
+      if (!flow || flow.kind !== 'reset' || !flow.verified) {
+        showAuthAlert('Please verify the code from your email first.', 'danger');
+        switchAuthSubpanel('auth-sub-forgot');
+        return;
+      }
       const newPw = document.getElementById('reset-new-password').value;
       const confirmPw = document.getElementById('reset-confirm-password').value;
-
       if (newPw !== confirmPw) {
         showAuthAlert('New passwords do not match.', 'danger');
         return;
       }
+      const done = busy(document.getElementById('reset-submit-btn'), 'Updating password...');
+      let res;
+      try {
+        res = await Account.completeReset({ mode: flow.mode, email: flow.email, code: flow.code, password: newPw });
+      } finally {
+        done();
+      }
+      if (!res.success) {
+        showAuthAlert(res.error, 'danger');
+        if (res.needsVerification) {
+          state.otp = null;
+          switchAuthSubpanel('auth-sub-forgot');
+        }
+        return;
+      }
+      state.otp = null;
+      showToast(`✓ ${res.message || 'Password updated. Please sign in with your new password.'}`);
+      switchAuthSubpanel('auth-sub-signin');
+      const signinEmailAfterReset = document.getElementById('signin-email');
+      if (signinEmailAfterReset) signinEmailAfterReset.value = flow.email;
+      document.getElementById('signin-password')?.focus();
+    });
 
-      const res = await AuthManager.resetPassword(state.pendingOtpEmail, state.verifiedOtpCode, newPw);
+    // Leaving a reset half-way ends its recovery session (no-op when there is none)
+    document.querySelectorAll('.back-to-signin-link').forEach((link) => {
+      link.addEventListener('click', () => {
+        state.otp = null;
+        CloudAuth.cancelPasswordReset();
+      });
+    });
+
+    // Upgrade a local account (password is checked once, never stored)
+    menuUpgradeCloud?.addEventListener('click', () => {
+      userDropdownMenu?.classList.remove('active');
+      if (!state.currentUser || state.currentUser.provider === 'supabase') return;
+      document.getElementById('upgrade-email').value = state.currentUser.email;
+      document.getElementById('upgrade-password').value = '';
+      openAuthModal('auth-sub-upgrade');
+    });
+
+    upgradeForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = document.getElementById('upgrade-email').value;
+      const passwordField = document.getElementById('upgrade-password');
+      const pw = passwordField.value;
+      passwordField.value = '';
+      const done = busy(document.getElementById('upgrade-submit-btn'), 'Checking your account...');
+      let res;
+      try {
+        res = await Account.upgradeLocal({ email, password: pw });
+      } finally {
+        done();
+      }
+      if (!res.success) {
+        if (res.requiresVerification) {
+          state.otp = { kind: 'verify-legacy', mode: MODE_LOCAL, email: res.email };
+          showOtpScreen(res.email, res.otpCode, 'Email Verification', res.delivery);
+          return;
+        }
+        showAuthAlert(res.error, 'danger');
+        return;
+      }
+      if (res.upgraded) {
+        showToast(`☁️ ${res.message}`);
+        handleSignInSuccess(res.user);
+        return;
+      }
+      state.otp = { kind: 'upgrade', mode: MODE_CLOUD, email: res.email };
+      showCloudOtpScreen(res.email, res.message);
+    });
+
+    // Change password (cloud accounts): current password is checked again before the change
+    changePasswordForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const currentPw = document.getElementById('change-current-password');
+      const newPw = document.getElementById('change-new-password');
+      const confirmPw = document.getElementById('change-confirm-password');
+      if (newPw.value !== confirmPw.value) {
+        showAuthAlert('The new passwords do not match.', 'danger');
+        return;
+      }
+      const current = currentPw.value;
+      const next = newPw.value;
+      [currentPw, newPw, confirmPw].forEach((field) => { field.value = ''; });
+      const done = busy(document.getElementById('change-submit-btn'), 'Changing password...');
+      let res;
+      try {
+        res = await Account.changeCloudPassword({ currentPassword: current, newPassword: next });
+      } finally {
+        done();
+      }
       if (!res.success) {
         showAuthAlert(res.error, 'danger');
         return;
       }
+      authModal?.classList.remove('active');
+      showToast(`✓ ${res.message}`);
+    });
 
-      showToast('✓ Password updated successfully! Please sign in with your new password.');
-      switchAuthSubpanel('auth-sub-signin');
-      const signinEmailAfterReset = document.getElementById('signin-email');
-      if (signinEmailAfterReset) signinEmailAfterReset.value = state.pendingOtpEmail;
-      document.getElementById('signin-password')?.focus();
+    // Delete account (cloud accounts): password + typed confirmation, deletion happens on the server
+    menuDeleteAccount?.addEventListener('click', () => {
+      userDropdownMenu?.classList.remove('active');
+      document.getElementById('delete-password').value = '';
+      document.getElementById('delete-confirm-text').value = '';
+      openAuthModal('auth-sub-delete');
+    });
+
+    deleteAccountForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const passwordField = document.getElementById('delete-password');
+      const confirmField = document.getElementById('delete-confirm-text');
+      if (confirmField.value.trim() !== 'DELETE') {
+        showAuthAlert('Type DELETE in capitals to confirm.', 'danger');
+        return;
+      }
+      const pw = passwordField.value;
+      passwordField.value = '';
+      const done = busy(document.getElementById('delete-submit-btn'), 'Deleting account...');
+      let res;
+      try {
+        res = await Account.deleteCloudAccount({ password: pw, user: state.currentUser });
+      } finally {
+        done();
+      }
+      if (!res.success) {
+        showAuthAlert(res.error, 'danger');
+        return;
+      }
+      signOutNow('Your account and its cloud data have been deleted.');
     });
 
     // User Profile Dropdown Toggle
@@ -561,6 +795,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
     menuChangePassword?.addEventListener('click', () => {
       userDropdownMenu?.classList.remove('active');
+      if (state.currentUser && state.currentUser.provider === 'supabase') {
+        ['change-current-password', 'change-new-password', 'change-confirm-password'].forEach((id) => {
+          const field = document.getElementById(id);
+          if (field) field.value = '';
+        });
+        openAuthModal('auth-sub-change');
+        return;
+      }
       openAuthModal('auth-sub-forgot');
       const forgotEmailInput = document.getElementById('forgot-email');
       if (forgotEmailInput && state.currentUser) forgotEmailInput.value = state.currentUser.email;
@@ -568,14 +810,30 @@ document.addEventListener('DOMContentLoaded', () => {
 
     menuSignOut?.addEventListener('click', () => {
       userDropdownMenu?.classList.remove('active');
+      signOutNow();
+    });
+
+    // Sign-out from another tab, or a recovery started from a link, is handled here too
+    CloudAuth.onChange((event) => {
+      if (event.type === 'signed-out' && state.currentUser && state.currentUser.provider === 'supabase') {
+        signOutNow('You were signed out in another tab.');
+      } else if (event.type === 'recovery' && event.email) {
+        state.otp = { kind: 'reset', mode: MODE_CLOUD, email: event.email, verified: true, code: '' };
+        openAuthModal('auth-sub-reset');
+        showAuthAlert('Choose a new password to finish resetting your account.', 'success');
+      }
+    });
+
+    // Ends the current session: the workspace falls back to the guest sandbox and the sign-in dialog opens.
+    // The user is cleared first so the sign-out event from the cloud client does not run this twice.
+    function signOutNow(message) {
       flushAutoSave(); // keep the last edits of the account that is signing out
-      AuthManager.signOut();
       state.currentUser = null;
       state.tasks = [];
+      state.otp = null;
       const guestSandbox = StorageManager.loadUserDataForAccount(null);
       state.classData = guestSandbox.classData;
       state.activeStudentIndex = 0;
-
       showGuestProfile();
 
       syncStudentDropdown();
@@ -584,16 +842,49 @@ document.addEventListener('DOMContentLoaded', () => {
       updateLiveDashboard();
       renderTasksPanel();
 
-      showToast('You have been signed out. Sandbox session cleared.');
+      Promise.resolve(Account.signOut()).catch(() => {});
+      showToast(message || 'You have been signed out. Sandbox session cleared.');
       openAuthModal('auth-sub-signin');
-    });
+    }
 
     closeAuthModalBtn?.addEventListener('click', () => {
       authModal?.classList.remove('active');
     });
   }
 
+  // The account menu only offers what fits the signed-in account type
+  function updateAccountMenu() {
+    const user = state.currentUser;
+    const isCloud = !!user && user.provider === 'supabase';
+    const canUpgrade = !!user && !isCloud && Account.isUpgradable(user.email);
+    if (menuUpgradeCloud) menuUpgradeCloud.style.display = canUpgrade ? '' : 'none';
+    if (menuDeleteAccount) menuDeleteAccount.style.display = isCloud ? '' : 'none';
+  }
+
+  // Restores a saved cloud session. Until this finishes the workspace stays a guest workspace and the
+  // sign-in dialog is not decided, so nobody is shown as signed in (or asked to sign in) on a guess.
+  function restoreCloudSession() {
+    const showSignIn = () => { if (!state.currentUser) openAuthModal('auth-sub-signin'); };
+    CloudAuth.restore().then((cloudUser) => {
+      if (state.currentUser) return; // a local session is already active
+      if (cloudUser) {
+        handleSignInSuccess(cloudUser);
+        return;
+      }
+      const pendingEmail = CloudAuth.pendingRecoveryEmail();
+      if (pendingEmail) {
+        // a reload in the middle of a reset must not sign the user in: they finish the password step first
+        state.otp = { kind: 'reset', mode: MODE_CLOUD, email: pendingEmail, verified: true, code: '' };
+        openAuthModal('auth-sub-reset');
+        showAuthAlert('Your code was verified. Choose a new password to finish resetting your account.', 'success');
+        return;
+      }
+      showSignIn();
+    }).catch(showSignIn);
+  }
+
   function showGuestProfile() {
+    updateAccountMenu();
     if (userAvatar) userAvatar.textContent = 'G';
     if (userNameDisp) userNameDisp.textContent = 'Guest';
     if (userRoleBadge) {
@@ -619,6 +910,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function updateUserProfileDisplay() {
     if (!state.currentUser) return;
     const user = state.currentUser;
+    updateAccountMenu();
 
     const initials = nameWithoutTitles(user.name).map(n => n[0]).join('').slice(0, 2).toUpperCase() || 'U';
     if (userAvatar) userAvatar.textContent = initials;
@@ -735,6 +1027,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (otpHintLabel) otpHintLabel.textContent = hintLabel;
     if (otpCodeHint) otpCodeHint.textContent = showCode ? otpCode : '------';
     if (btnOtpGatewaySettings) btnOtpGatewaySettings.style.display = delivery && delivery.delivered ? 'none' : '';
+    if (btnOtpChangeEmail) btnOtpChangeEmail.style.display = 'none';
     startResendCooldown(30);
   }
 
@@ -827,8 +1120,8 @@ document.addEventListener('DOMContentLoaded', () => {
     studentClassInput.value = student.className || state.classData.name || '';
     studentTermInput.value = student.term || state.classData.term || '';
     schoolNameInput.value = student.schoolName || state.classData.schoolName || '';
-    if (studentAttPresentInput) studentAttPresentInput.value = student.attendance?.present ?? 95;
-    if (studentAttTotalInput) studentAttTotalInput.value = student.attendance?.total ?? 100;
+    if (studentAttPresentInput) studentAttPresentInput.value = student.attendance?.present ?? '';
+    if (studentAttTotalInput) studentAttTotalInput.value = student.attendance?.total ?? '';
 
     renderSubjectRows();
     populateTaskSubjectDropdown();
@@ -843,10 +1136,15 @@ document.addEventListener('DOMContentLoaded', () => {
     student.schoolName = schoolNameInput.value.trim();
 
     if (studentAttPresentInput && studentAttTotalInput) {
-      const p = parseFloat(studentAttPresentInput.value) || 0;
-      const t = parseFloat(studentAttTotalInput.value) || 100;
-      const pct = t > 0 ? parseFloat(((p / t) * 100).toFixed(1)) : 0;
-      student.attendance = { present: p, total: t, percentage: pct };
+      // Attendance is only stored when it was really entered and makes sense; otherwise the report card
+      // says "Not recorded" instead of showing an invented 95 / 100 (or a blank turning into 0%).
+      const p = parseFloat(studentAttPresentInput.value);
+      const t = parseFloat(studentAttTotalInput.value);
+      if (Number.isFinite(p) && Number.isFinite(t) && t > 0 && p >= 0 && p <= t) {
+        student.attendance = { present: p, total: t, percentage: GradeCalculator.roundHalfUp((p / t) * 100, 1) };
+      } else {
+        delete student.attendance;
+      }
     }
 
     triggerAutoSave();
@@ -1227,7 +1525,10 @@ document.addEventListener('DOMContentLoaded', () => {
     rcDispClass.textContent = report.student.className;
     rcDispDate.textContent = report.student.date;
     if (rcDispAttendance) {
-      rcDispAttendance.textContent = `${report.student.attendance.present} / ${report.student.attendance.total} Days (${report.student.attendance.percentage}%)`;
+      const att = report.student.attendance;
+      rcDispAttendance.textContent = att
+        ? `${att.present} / ${att.total} Days (${att.percentage}%)`
+        : 'Not recorded';
     }
 
     rcTableBody.innerHTML = '';
@@ -1271,7 +1572,7 @@ document.addEventListener('DOMContentLoaded', () => {
     rcTeacherRemarks.textContent = `"${report.summary.overallRemarks}"`;
 
     if (rcQrContainer) {
-      const qrSvg = QRCodeGenerator.generateQRCodeSVG(`VERIFY:${report.student.rollNo}:${report.verificationCode}:${report.summary.overallPercentage}%`, 80);
+      const qrSvg = QRCodeGenerator.generateQRCodeSVG(`VERIFY:${report.student.rollNo}:${report.verificationCode}:${report.summary.overallPercentage}%`, 100);
       rcQrContainer.innerHTML = qrSvg;
     }
     if (rcVerifCodeEl) rcVerifCodeEl.textContent = report.verificationCode;
@@ -1279,12 +1580,17 @@ document.addEventListener('DOMContentLoaded', () => {
     if (rcTeacherNameDisp) rcTeacherNameDisp.textContent = state.classData.teacherName || 'Class Teacher';
     if (rcPrincipalNameDisp) rcPrincipalNameDisp.textContent = state.classData.principalName || 'Principal / Dean';
 
-    if (rcTeacherSigSlot && state.teacherSignatureDataUrl) {
-      rcTeacherSigSlot.innerHTML = `<img src="${state.teacherSignatureDataUrl}" class="rc-sig-img" alt="Teacher Signature">`;
-    }
-    if (rcPrincipalSigSlot && state.principalSignatureDataUrl) {
-      rcPrincipalSigSlot.innerHTML = `<img src="${state.principalSignatureDataUrl}" class="rc-sig-img" alt="Principal Signature">`;
-    }
+    // Signatures are saved with the class; only a real PNG data URL is ever put into the page
+    const showSignature = (slot, dataUrl, label) => {
+      if (!slot || !StorageManager.isValidSignature(dataUrl)) return;
+      const img = document.createElement('img');
+      img.className = 'rc-sig-img';
+      img.alt = label;
+      img.src = dataUrl;
+      slot.replaceChildren(img);
+    };
+    showSignature(rcTeacherSigSlot, state.classData.teacherSignature, 'Teacher Signature');
+    showSignature(rcPrincipalSigSlot, state.classData.principalSignature, 'Principal Signature');
   }
 
   tplSelectDropdown?.addEventListener('change', populateReportCard);
@@ -1309,7 +1615,7 @@ document.addEventListener('DOMContentLoaded', () => {
       };
     });
 
-    const cohort = GradeCalculator.computeCohortAnalytics(studentReports);
+    const cohort = GradeCalculator.computeCohortAnalytics(studentReports, state.classData.gradingSystem || 'standard');
 
     if (cohortAvgEl) cohortAvgEl.textContent = `${cohort.classAverage}%`;
     if (cohortMedianEl) cohortMedianEl.textContent = `${cohort.classMedian}%`;
@@ -1321,7 +1627,7 @@ document.addEventListener('DOMContentLoaded', () => {
         : '-';
     }
 
-    renderGradeHistogram(cohort.gradeDistribution);
+    renderGradeHistogram(cohort.gradeDistribution, cohort.gradeOrder);
 
     const filter = (state.searchFilter || '').toLowerCase();
     const filtered = cohort.rankedStudents.filter(r => 
@@ -1331,7 +1637,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     filtered.forEach((item) => {
       const tr = document.createElement('tr');
-      const rankBadge = item.summary.classRank === 1 
+      const rankBadge = item.summary.classRank === null
+        ? '<span class="rank-badge" title="No marks entered yet">-</span>'
+        : item.summary.classRank === 1
         ? '<span class="rank-badge rank-1">🥇 1</span>'
         : item.summary.classRank === 2
         ? '<span class="rank-badge rank-2">🥈 2</span>'
@@ -1406,20 +1714,23 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   addStudentRosterBtn?.addEventListener('click', () => {
-    const nextNum = state.classData.students.length + 1;
+    // First free roll number (deleting a student must never make the next new one collide with an existing roll)
+    const usedRolls = new Set(state.classData.students.map(st => String(st.rollNo || '').trim().toLowerCase()));
+    const year = new Date().getFullYear();
+    let nextNum = state.classData.students.length + 1;
+    while (usedRolls.has(`${year}-${String(nextNum).padStart(3, '0')}`.toLowerCase())) nextNum++;
+    // The new student takes the same subjects as the student being edited, with the marks left blank
+    const template = (getCurrentStudent().subjects || []).filter(sub => sub && String(sub.name || '').trim());
     const newStudent = {
       id: 'std_' + Date.now(),
-      name: `Student ${nextNum}`,
-      rollNo: `2026-${String(nextNum).padStart(3, '0')}`,
+      name: `Student ${state.classData.students.length + 1}`,
+      rollNo: `${year}-${String(nextNum).padStart(3, '0')}`,
       className: state.classData.name,
       term: state.classData.term,
-      attendance: { present: 95, total: 100, percentage: 95.0 },
       behavior: { conduct: 'A', effort: 'A', teamwork: 'A' },
-      subjects: [
-        { id: 1, name: 'Advanced Mathematics', obtained: 85, max: 100, credits: 4 },
-        { id: 2, name: 'Physics & Lab', obtained: 80, max: 100, credits: 4 },
-        { id: 3, name: 'Computer Science & AI', obtained: 90, max: 100, credits: 3 }
-      ]
+      subjects: template.length
+        ? template.map((sub, i) => ({ id: i + 1, name: sub.name, obtained: '', max: sub.max || 100, credits: sub.credits || 1 }))
+        : [{ id: 1, name: 'Subject 1', obtained: '', max: 100, credits: 1 }]
     };
     state.classData.students.push(newStudent);
     state.activeStudentIndex = state.classData.students.length - 1;
@@ -1430,10 +1741,11 @@ document.addEventListener('DOMContentLoaded', () => {
     showToast(`Added new student: ${newStudent.name}`);
   });
 
-  function renderGradeHistogram(dist) {
+  function renderGradeHistogram(dist, gradeOrder) {
     if (!histogramBarsContainer) return;
     histogramBarsContainer.innerHTML = '';
-    const grades = ['A+', 'A', 'B', 'C', 'D', 'E', 'F'];
+    // One bar per grade of the ACTIVE grading scale (US, CBSE and UK classes have different grades)
+    const grades = gradeOrder && gradeOrder.length ? gradeOrder : Object.keys(dist);
     const maxCount = Math.max(1, ...Object.values(dist));
 
     grades.forEach(g => {
@@ -1492,6 +1804,17 @@ document.addEventListener('DOMContentLoaded', () => {
         alert('CSV Import Failed: no student rows were found.');
         return;
       }
+      const seenRolls = new Map();
+      const duplicateRolls = [];
+      parsed.students.forEach((st) => {
+        const key = String(st.rollNo).trim().toLowerCase();
+        if (seenRolls.has(key)) duplicateRolls.push(st.rollNo);
+        seenRolls.set(key, true);
+      });
+      if (duplicateRolls.length) {
+        alert(`CSV Import Failed: roll numbers must be unique, but these appear more than once: ${[...new Set(duplicateRolls)].slice(0, 8).join(', ')}.`);
+        return;
+      }
       const existingCount = (state.classData.students || []).length;
       if (existingCount > 0 && !confirm(`Importing replaces the current roster (${existingCount} student${existingCount === 1 ? '' : 's'}) with ${parsed.count} imported student${parsed.count === 1 ? '' : 's'}. Continue?`)) {
         return;
@@ -1518,7 +1841,7 @@ document.addEventListener('DOMContentLoaded', () => {
         passingPercentage: state.classData.passingPercentage || 40.0
       });
 
-      const qrSvg = QRCodeGenerator.generateQRCodeSVG(`VERIFY:${std.rollNo}:${rep.verificationCode}:${rep.summary.overallPercentage}%`, 70);
+      const qrSvg = QRCodeGenerator.generateQRCodeSVG(`VERIFY:${std.rollNo}:${rep.verificationCode}:${rep.summary.overallPercentage}%`, 100);
 
       const rowsHtml = rep.subjects.map((sub, i) => `
         <tr>
@@ -1532,7 +1855,7 @@ document.addEventListener('DOMContentLoaded', () => {
       `).join('');
 
       allHtml += `
-        <div class="report-card-wrapper tpl-${state.classData.reportCardTemplate || 'ivy'}" style="page-break-after: always; margin-bottom: 2rem;">
+        <div class="report-card-wrapper tpl-${state.classData.reportCardTemplate || 'ivy'} batch-card">
           <div class="rc-header">
             <div class="rc-school-emblem">🏛️</div>
             <h2 class="rc-school-name">${escapeHtml(state.classData.schoolName)}</h2>
@@ -1594,12 +1917,22 @@ document.addEventListener('DOMContentLoaded', () => {
       `;
     });
 
-    printableReportCard.innerHTML = allHtml;
-    switchTab('report-card-panel');
-    setTimeout(() => {
-      window.print();
-      populateReportCard();
-    }, 250);
+    // Print from a dedicated container. The old code replaced the live report card's innerHTML and then called
+    // populateReportCard() on elements that were no longer in the page, so the card stayed broken until a reload.
+    const batchContainer = document.getElementById('batch-print-container');
+    if (!batchContainer || !allHtml) {
+      showToast('⚠️ There are no students to print.', 3000);
+      return;
+    }
+    batchContainer.innerHTML = allHtml;
+    document.body.classList.add('printing-batch');
+    const finishBatchPrint = () => {
+      document.body.classList.remove('printing-batch');
+      batchContainer.innerHTML = '';
+      window.removeEventListener('afterprint', finishBatchPrint);
+    };
+    window.addEventListener('afterprint', finishBatchPrint);
+    setTimeout(() => window.print(), 100);
   });
 
   // =========================================================================
@@ -1655,28 +1988,70 @@ document.addEventListener('DOMContentLoaded', () => {
     showToast('✓ JSON backup downloaded.');
   });
 
+  // A backup you cannot restore is not a backup: load a JSON file made by "JSON Backup" back into the app
+  rcRestoreJsonBtn?.addEventListener('click', () => jsonFileInput?.click());
+  jsonFileInput?.addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onerror = () => alert('JSON restore failed: the file could not be read.');
+    reader.onload = (event) => {
+      const result = StorageManager.importClassFromJSON(event.target.result);
+      if (!result.success) {
+        alert(`JSON restore failed: ${result.error}`);
+        return;
+      }
+      const current = (state.classData.students || []).length;
+      if (!confirm(`Restoring replaces the current class "${state.classData.name}" (${current} student${current === 1 ? '' : 's'}) with "${result.classData.name}" (${result.count} student${result.count === 1 ? '' : 's'}). Continue?`)) {
+        return;
+      }
+      state.classData = result.classData;
+      state.activeStudentIndex = 0;
+      syncStudentDropdown();
+      loadStudentIntoStudio(getCurrentStudent());
+      renderRosterTable();
+      if (state.activeTab === 'report-card-panel') populateReportCard();
+      triggerAutoSave();
+      showToast(`✓ Restored ${result.count} student${result.count === 1 ? '' : 's'} from the backup.`, 4000);
+    };
+    reader.readAsText(file);
+  });
+
   // =========================================================================
   // DIGITAL SIGNATURE PAD
   // =========================================================================
   if (sigCanvas && sigCtx) {
-    function startDrawing(e) {
-      sigDrawing = true;
-      sigCtx.beginPath();
+    let sigHasInk = false;
+
+    function sigPoint(e) {
       const rect = sigCanvas.getBoundingClientRect();
-      const x = (e.clientX || (e.touches && e.touches[0].clientX)) - rect.left;
-      const y = (e.clientY || (e.touches && e.touches[0].clientY)) - rect.top;
+      return {
+        x: (e.clientX - rect.left) * (sigCanvas.width / rect.width),
+        y: (e.clientY - rect.top) * (sigCanvas.height / rect.height)
+      };
+    }
+
+    function startDrawing(e) {
+      e.preventDefault();
+      sigDrawing = true;
+      if (sigCanvas.setPointerCapture) { try { sigCanvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ } }
+      const { x, y } = sigPoint(e);
+      sigCtx.lineWidth = 2.5;
+      sigCtx.lineCap = 'round';
+      sigCtx.lineJoin = 'round';
+      sigCtx.strokeStyle = '#0f172a';
+      sigCtx.beginPath();
       sigCtx.moveTo(x, y);
+      sigCtx.lineTo(x + 0.01, y); // a tap leaves a dot
+      sigCtx.stroke();
+      sigHasInk = true;
     }
 
     function draw(e) {
       if (!sigDrawing) return;
       e.preventDefault();
-      const rect = sigCanvas.getBoundingClientRect();
-      const x = (e.clientX || (e.touches && e.touches[0].clientX)) - rect.left;
-      const y = (e.clientY || (e.touches && e.touches[0].clientY)) - rect.top;
-      sigCtx.lineWidth = 2.5;
-      sigCtx.lineCap = 'round';
-      sigCtx.strokeStyle = '#0f172a';
+      const { x, y } = sigPoint(e);
       sigCtx.lineTo(x, y);
       sigCtx.stroke();
     }
@@ -1685,28 +2060,31 @@ document.addEventListener('DOMContentLoaded', () => {
       sigDrawing = false;
     }
 
-    sigCanvas.addEventListener('mousedown', startDrawing);
-    sigCanvas.addEventListener('mousemove', draw);
-    sigCanvas.addEventListener('mouseup', stopDrawing);
-    sigCanvas.addEventListener('mouseleave', stopDrawing);
-
-    sigCanvas.addEventListener('touchstart', startDrawing);
-    sigCanvas.addEventListener('touchmove', draw);
-    sigCanvas.addEventListener('touchend', stopDrawing);
+    // Pointer events cover mouse, pen and touch with one code path (no double events on touch screens)
+    sigCanvas.addEventListener('pointerdown', startDrawing);
+    sigCanvas.addEventListener('pointermove', draw);
+    sigCanvas.addEventListener('pointerup', stopDrawing);
+    sigCanvas.addEventListener('pointercancel', stopDrawing);
 
     clearSigPadBtn?.addEventListener('click', () => {
       sigCtx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
+      sigHasInk = false;
     });
 
     applySigBtn?.addEventListener('click', () => {
+      if (!sigHasInk) {
+        showToast('⚠️ Draw a signature first.', 3000);
+        return;
+      }
       const dataUrl = sigCanvas.toDataURL('image/png');
       if (currentSigTarget === 'teacher') {
-        state.teacherSignatureDataUrl = dataUrl;
+        state.classData.teacherSignature = dataUrl;
         showToast('✓ Class Faculty signature applied.');
       } else {
-        state.principalSignatureDataUrl = dataUrl;
+        state.classData.principalSignature = dataUrl;
         showToast('✓ Principal / Dean signature applied.');
       }
+      triggerAutoSave();
       sigModal.classList.remove('active');
       if (state.activeTab === 'report-card-panel') {
         populateReportCard();
@@ -1716,6 +2094,7 @@ document.addEventListener('DOMContentLoaded', () => {
     openTeacherSigBtn?.addEventListener('click', () => {
       currentSigTarget = 'teacher';
       sigCtx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
+      sigHasInk = false;
       document.getElementById('sig-modal-title').textContent = 'Draw Faculty Signature';
       sigModal.classList.add('active');
     });
@@ -1723,6 +2102,7 @@ document.addEventListener('DOMContentLoaded', () => {
     openPrincipalSigBtn?.addEventListener('click', () => {
       currentSigTarget = 'principal';
       sigCtx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
+      sigHasInk = false;
       document.getElementById('sig-modal-title').textContent = 'Draw Principal / Dean Signature';
       sigModal.classList.add('active');
     });
@@ -2321,7 +2701,7 @@ document.addEventListener('DOMContentLoaded', () => {
       } else if (dialogOpeners.has(modal)) {
         const opener = dialogOpeners.get(modal);
         dialogOpeners.delete(modal);
-        if (opener && opener.focus && document.contains(opener)) opener.focus();
+        if (opener && opener.focus && opener.isConnected) opener.focus();
       }
     }).observe(modal, { attributes: true, attributeFilter: ['class'] });
   });

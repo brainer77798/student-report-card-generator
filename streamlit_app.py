@@ -234,7 +234,8 @@ def render_delivery_center(email: str, expanded: bool = True) -> None:
             stamp = msg["created_at"][:19].replace("T", " ")
             st.markdown(f"**{md(msg['subject'])}**  \n{md(stamp)} UTC · {md(msg['provider'])} · {md(msg['status'])}")
             st.code(msg["verification_code"], language=None)
-            with st.expander("Preview e-mail"):
+            # a checkbox, not a nested expander: Streamlit releases before 1.46 refuse expanders inside expanders
+            if st.checkbox("Preview e-mail", key=f"preview_{'open' if expanded else 'side'}_{msg['id']}"):
                 render_html(msg["html_body"], 430)
 
 
@@ -561,7 +562,7 @@ def page_studio() -> None:
                 else:
                     student.update(name=name.strip(), rollNo=roll.strip(), className=cls.strip() or "General")
                     if total > 0:
-                        student["attendance"] = {"present": present, "total": total, "percentage": ab._round_js(present / total * 100.0, 1)}
+                        student["attendance"] = {"present": present, "total": total, "percentage": ab.round_half_up(present / total * 100.0, 1)}
                     else:
                         student.pop("attendance", None)
                     persist()
@@ -758,22 +759,24 @@ def page_gradebook() -> None:
         st.plotly_chart(grade_chart(stats, data.get("gradingSystem", "standard")))
 
         st.subheader("Rankings")
-        order = sorted(range(len(reports)), key=lambda i: -reports[i]["summary"]["overall_percentage"])
+        # Competition ranking: tied students share a rank (1, 2, 2, 4); students with no subjects yet are unranked
+        ranks = ab.rank_reports(reports)
+        order = sorted(range(len(reports)), key=lambda i: (ranks[i]["rank"] is None, ranks[i]["rank"] or 0))
         medals = {1: "🥇 1st", 2: "🥈 2nd", 3: "🥉 3rd"}
         st.dataframe(
             pd.DataFrame(
                 [
                     {
-                        "Rank": medals.get(pos, f"{pos}th"),
+                        "Rank": medals.get(ranks[i]["rank"], ab.ordinal(ranks[i]["rank"])) if ranks[i]["rank"] else "-",
                         "Student": students[i]["name"],
                         "Roll": students[i]["rollNo"],
                         "Overall %": reports[i]["summary"]["overall_percentage"],
                         "Grade": reports[i]["summary"]["overall_grade"],
                         "GPA": reports[i]["summary"]["weighted_gpa"],
                         "Status": reports[i]["summary"]["status_badge"],
-                        "Percentile": ab._round_js((len(order) - pos + 1) / len(order) * 100.0, 1),
+                        "Percentile": ranks[i]["percentile"],
                     }
-                    for pos, i in enumerate(order, start=1)
+                    for i in order
                 ]
             ),
             hide_index=True,

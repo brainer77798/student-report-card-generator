@@ -18,6 +18,8 @@
 
   <!-- Hidden CSV File Input -->
   <input type="file" id="csv-file-input" accept=".csv" style="display: none;">
+  <!-- Hidden JSON backup restore input -->
+  <input type="file" id="json-file-input" accept=".json,application/json" style="display: none;">
 
   <!-- Application Header & Top Navigation Bar -->
   <header class="app-header">
@@ -103,7 +105,13 @@
               🔄 Switch Account
             </div>
             <div class="user-dropdown-item" id="menu-change-password">
-              🔑 Change / Reset Password
+              🔑 Change Password
+            </div>
+            <div class="user-dropdown-item" id="menu-upgrade-cloud" style="display: none;">
+              ☁️ Upgrade to Cloud Account
+            </div>
+            <div class="user-dropdown-item" id="menu-delete-account" style="display: none; color: var(--danger-primary);">
+              🗑️ Delete Account
             </div>
             <div class="user-dropdown-divider"></div>
             <div class="user-dropdown-item" id="menu-sign-out" style="color: var(--danger-primary);">
@@ -599,6 +607,9 @@
             <button type="button" class="btn btn-outline btn-sm" id="rc-export-json-btn">
               💾 JSON Backup
             </button>
+            <button type="button" class="btn btn-outline btn-sm" id="rc-restore-json-btn" title="Replace the current class with a saved JSON backup">
+              ♻️ Restore JSON
+            </button>
             <button type="button" class="btn btn-primary btn-sm" id="rc-print-btn">
               🖨️ Print / Save as PDF
             </button>
@@ -633,7 +644,7 @@
             </div>
             <div class="rc-bio-item">
               <span class="rc-bio-label">Attendance Record</span>
-              <span class="rc-bio-val" id="rc-disp-attendance">95 / 100 Days (95%)</span>
+              <span class="rc-bio-val" id="rc-disp-attendance">Not recorded</span>
             </div>
           </div>
 
@@ -901,6 +912,11 @@
 
       <div class="modal-body">
 
+        <!-- Shown when js/supabase-config.js has no project yet: cloud sign-up and recovery need it -->
+        <div id="cloud-config-banner" role="status"
+          style="display: none; padding: 0.7rem 0.9rem; border-radius: var(--radius-md); font-size: 0.78rem; margin-bottom: 0.9rem; background: var(--warning-bg, #fff7ed); border: 1px solid var(--warning-border, #fdba74); color: var(--warning-text, #9a3412);">
+        </div>
+
         <!-- Auth Navigation Tabs -->
         <div class="auth-nav-tabs" id="auth-nav-tabs">
           <button type="button" class="auth-nav-btn active" id="auth-tab-signin" data-subpanel="auth-sub-signin">
@@ -1048,34 +1064,21 @@
           </form>
         </div>
 
-        <!-- SUBPANEL 3: FORGOT PASSWORD REQUEST -->
+        <!-- SUBPANEL 3: PASSWORD RECOVERY, STEP 1 OF 3 - REQUEST A CODE -->
         <div id="auth-sub-forgot" class="auth-subpanel" style="display: none;">
-          <div
-            style="background: var(--bg-card-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 0.65rem 0.85rem; margin-bottom: 0.85rem; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.4rem;">
-            <div
-              style="font-size: 0.75rem; font-weight: 700; color: var(--text-muted); display: flex; align-items: center; gap: 0.35rem;">
-              <span>🌐</span>
-              <span>Gateway: <strong id="forgot-gateway-badge" style="color: var(--primary-600);">Official Third-Party
-                  Service</strong></span>
-            </div>
-            <button type="button" class="btn btn-outline btn-sm" id="btn-config-gateway-inline"
-              style="padding: 0.15rem 0.5rem; font-size: 0.72rem;">
-              ⚙️ Provider Config
-            </button>
+          <div style="text-align: center; margin-bottom: 1rem;">
+            <div style="font-size: 2rem;">✉️</div>
+            <h4 style="font-size: 1.1rem; font-weight: 800;">Reset your password</h4>
+            <p style="font-size: 0.8rem; color: var(--text-muted);">Step 1 of 3: enter the email address of your account.</p>
           </div>
-
-          <p style="font-size: 0.825rem; color: var(--text-muted); margin-bottom: 1rem;">
-            Enter your registered institutional email address. An official 6-digit verification code will be dispatched
-            to your inbox via third-party email gateway to verify and complete the password setup.
-          </p>
           <form id="forgot-form">
             <div class="form-group" style="margin-bottom: 1rem;">
-              <label class="form-label" for="forgot-email">Account Email Address</label>
+              <label class="form-label" for="forgot-email">Email Address</label>
               <input type="email" id="forgot-email" class="form-control" placeholder="name@institution.edu"
                 autocomplete="username" maxlength="254" autocapitalize="none" spellcheck="false" required>
             </div>
             <button type="submit" class="btn btn-primary" style="width: 100%; padding: 0.7rem;" id="forgot-submit-btn">
-              Dispatch Verification Code via Email Gateway →
+              Send Verification Code →
             </button>
             <div style="text-align: center; margin-top: 1rem;">
               <a href="#" class="back-to-signin-link"
@@ -1119,6 +1122,7 @@
 
             <div style="display: flex; gap: 0.5rem; justify-content: center; flex-wrap: wrap; margin-top: 0.85rem;">
               <button type="button" class="btn btn-outline btn-sm" id="btn-resend-otp">📨 Send a new code</button>
+              <button type="button" class="btn btn-outline btn-sm" id="btn-otp-change-email">✏️ Change email</button>
               <button type="button" class="btn btn-outline btn-sm" id="btn-otp-gateway-settings">⚙️ Email settings</button>
             </div>
 
@@ -1129,21 +1133,25 @@
           </form>
         </div>
 
-        <!-- SUBPANEL 5: SET NEW PASSWORD -->
+        <!-- SUBPANEL 5: PASSWORD RECOVERY, STEP 3 OF 3 - NEW PASSWORD -->
         <div id="auth-sub-reset" class="auth-subpanel" style="display: none;">
           <div style="text-align: center; margin-bottom: 1rem;">
             <div style="font-size: 2rem;">🔑</div>
-            <h4 style="font-size: 1.1rem; font-weight: 800;">Set New Account Password</h4>
-            <p style="font-size: 0.8rem; color: var(--text-muted);">Create a new, strong password for your account.</p>
+            <h4 style="font-size: 1.1rem; font-weight: 800;">Choose a new password</h4>
+            <p style="font-size: 0.8rem; color: var(--text-muted);">Step 3 of 3: at least 8 characters, with a letter and a number.</p>
           </div>
 
           <form id="reset-password-form">
             <div class="form-group" style="margin-bottom: 0.85rem;">
-              <label class="form-label" for="reset-new-password">New Password (8+ characters)</label>
+              <label class="form-label" for="reset-new-password">New Password</label>
               <div class="password-input-wrapper">
                 <input type="password" id="reset-new-password" class="form-control" placeholder="New strong password"
                   autocomplete="new-password" minlength="8" maxlength="128" required>
-                <button type="button" class="password-toggle-btn" data-target="reset-new-password">👁️</button>
+                <button type="button" class="password-toggle-btn" data-target="reset-new-password" aria-label="Show or hide new password">👁️</button>
+              </div>
+              <div class="password-strength-container">
+                <div class="password-strength-bar"><div class="password-strength-fill" id="reset-pw-fill"></div></div>
+                <div class="password-strength-label"><span>Strength: <strong id="reset-pw-label">None</strong></span></div>
               </div>
             </div>
 
@@ -1152,16 +1160,109 @@
               <div class="password-input-wrapper">
                 <input type="password" id="reset-confirm-password" class="form-control"
                   placeholder="Re-enter new password" autocomplete="new-password" maxlength="128" required>
-                <button type="button" class="password-toggle-btn" data-target="reset-confirm-password">👁️</button>
+                <button type="button" class="password-toggle-btn" data-target="reset-confirm-password" aria-label="Show or hide confirmation">👁️</button>
               </div>
             </div>
 
             <button type="submit" class="btn btn-primary" style="width: 100%; padding: 0.7rem;" id="reset-submit-btn">
-              Update Password & Sign In →
+              Update Password →
             </button>
+            <div style="text-align: center; margin-top: 1rem;">
+              <a href="#" class="back-to-signin-link"
+                style="font-size: 0.8rem; color: var(--text-muted); text-decoration: none;">← Back to Sign In</a>
+            </div>
           </form>
         </div>
 
+        <!-- ACCOUNT: upgrade a local account to a cloud account -->
+        <div id="auth-sub-upgrade" class="auth-subpanel" style="display: none;">
+          <div style="text-align: center; margin-bottom: 1rem;">
+            <div style="font-size: 2rem;">☁️</div>
+            <h4 style="font-size: 1.1rem; font-weight: 800;">Upgrade to a cloud account</h4>
+            <p style="font-size: 0.8rem; color: var(--text-muted);">We will email a code to confirm this address, then copy your gradebook to your cloud account. Your local copy stays as a backup.</p>
+          </div>
+          <form id="upgrade-form">
+            <div class="form-group" style="margin-bottom: 0.85rem;">
+              <label class="form-label" for="upgrade-email">Email Address</label>
+              <input type="email" id="upgrade-email" class="form-control" readonly>
+            </div>
+            <div class="form-group" style="margin-bottom: 1rem;">
+              <label class="form-label" for="upgrade-password">Your current password</label>
+              <div class="password-input-wrapper">
+                <input type="password" id="upgrade-password" class="form-control" autocomplete="current-password" maxlength="1024" required>
+                <button type="button" class="password-toggle-btn" data-target="upgrade-password" aria-label="Show or hide password">👁️</button>
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary" style="width: 100%; padding: 0.7rem;" id="upgrade-submit-btn">
+              Upgrade and send code →
+            </button>
+            <div style="text-align: center; margin-top: 1rem;">
+              <a href="#" class="back-to-signin-link"
+                style="font-size: 0.8rem; color: var(--text-muted); text-decoration: none;">← Not now</a>
+            </div>
+          </form>
+        </div>
+
+        <!-- ACCOUNT: change password (cloud accounts) -->
+        <div id="auth-sub-change" class="auth-subpanel" style="display: none;">
+          <div style="text-align: center; margin-bottom: 1rem;">
+            <div style="font-size: 2rem;">🔑</div>
+            <h4 style="font-size: 1.1rem; font-weight: 800;">Change your password</h4>
+            <p style="font-size: 0.8rem; color: var(--text-muted);">Enter your current password to confirm it is you.</p>
+          </div>
+          <form id="change-password-form">
+            <div class="form-group" style="margin-bottom: 0.85rem;">
+              <label class="form-label" for="change-current-password">Current password</label>
+              <div class="password-input-wrapper">
+                <input type="password" id="change-current-password" class="form-control" autocomplete="current-password" maxlength="1024" required>
+                <button type="button" class="password-toggle-btn" data-target="change-current-password" aria-label="Show or hide password">👁️</button>
+              </div>
+            </div>
+            <div class="form-group" style="margin-bottom: 0.85rem;">
+              <label class="form-label" for="change-new-password">New password</label>
+              <div class="password-input-wrapper">
+                <input type="password" id="change-new-password" class="form-control" autocomplete="new-password" minlength="8" maxlength="128" required>
+                <button type="button" class="password-toggle-btn" data-target="change-new-password" aria-label="Show or hide new password">👁️</button>
+              </div>
+            </div>
+            <div class="form-group" style="margin-bottom: 1.25rem;">
+              <label class="form-label" for="change-confirm-password">Confirm new password</label>
+              <div class="password-input-wrapper">
+                <input type="password" id="change-confirm-password" class="form-control" autocomplete="new-password" maxlength="128" required>
+                <button type="button" class="password-toggle-btn" data-target="change-confirm-password" aria-label="Show or hide confirmation">👁️</button>
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary" style="width: 100%; padding: 0.7rem;" id="change-submit-btn">Change password →</button>
+            <div style="text-align: center; margin-top: 1rem;">
+              <a href="#" class="back-to-signin-link"
+                style="font-size: 0.8rem; color: var(--text-muted); text-decoration: none;">← Cancel</a>
+            </div>
+          </form>
+        </div>
+
+        <!-- ACCOUNT: delete the cloud account -->
+        <div id="auth-sub-delete" class="auth-subpanel" style="display: none;">
+          <div style="text-align: center; margin-bottom: 1rem;">
+            <div style="font-size: 2rem;">🗑️</div>
+            <h4 style="font-size: 1.1rem; font-weight: 800;">Delete your account</h4>
+            <p style="font-size: 0.8rem; color: var(--text-muted);">This permanently deletes your cloud sign-in and the gradebook stored in this browser. It cannot be undone.</p>
+          </div>
+          <form id="delete-account-form">
+            <div class="form-group" style="margin-bottom: 0.85rem;">
+              <label class="form-label" for="delete-password">Your password</label>
+              <input type="password" id="delete-password" class="form-control" autocomplete="current-password" maxlength="1024" required>
+            </div>
+            <div class="form-group" style="margin-bottom: 1.1rem;">
+              <label class="form-label" for="delete-confirm-text">Type DELETE to confirm</label>
+              <input type="text" id="delete-confirm-text" class="form-control" autocomplete="off" maxlength="6" required>
+            </div>
+            <button type="submit" class="btn btn-danger" style="width: 100%; padding: 0.7rem;" id="delete-submit-btn">Permanently delete account</button>
+            <div style="text-align: center; margin-top: 1rem;">
+              <a href="#" class="back-to-signin-link"
+                style="font-size: 0.8rem; color: var(--text-muted); text-decoration: none;">← Cancel</a>
+            </div>
+          </form>
+        </div>
       </div>
     </div>
   </div>
@@ -1393,10 +1494,18 @@
     </div>
   </div>
 
+  <!-- Batch print target: filled only while printing every card (see "Batch Print All Cards") -->
+  <div id="batch-print-container" class="batch-print-container" aria-hidden="true"></div>
+
   <!-- Application Scripts -->
   <script src="js/emailService.js"></script>
   <script src="js/auth.js"></script>
+  <script src="js/vendor/supabase.umd.js"></script>
+  <script src="js/supabase-config.js"></script>
+  <script src="js/cloud-auth.js"></script>
+  <script src="js/account.js"></script>
   <script src="js/qrcode.js"></script>
+  <script src="js/sha256.js"></script>
   <script src="js/calculator.js"></script>
   <script src="js/validator.js"></script>
   <script src="js/storage.js"></script>

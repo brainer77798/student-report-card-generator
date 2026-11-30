@@ -127,6 +127,8 @@ class TestAuthScreens(UiTestCase):
         find_button(at, "Verify").click().run()
         self.assertFalse(at.exception, [e.value for e in at.exception])
         self.assertEqual(at.session_state["auth_step"], "main")
+        # AppTest keeps widgets from before a st.rerun() in its tree; a new session is the clean way to continue
+        at = self.new_app()
 
         at.text_input[0].input("dana@school.edu")
         at.text_input[1].input("StrongPass123!")
@@ -475,15 +477,16 @@ class TestSessionsAndNotices(UiTestCase):
 
     def test_code_spam_is_refused_in_the_screens(self):
         with mock.patch.object(ab, "OTP_RESEND_COOLDOWN_SECONDS", 30):
-            at = self.new_app()
-            at.text_input[-1].input("student@apex.edu")
-            find_button(at, "Send reset code").click().run()
-            self.assertEqual(at.session_state["auth_step"], "reset")
-            find_button(at, "Back to sign in").click().run()
-            at.text_input[-1].input("student@apex.edu")
-            find_button(at, "Send reset code").click().run()
-            self.assertEqual(at.session_state["auth_step"], "main")
-            self.assertTrue(any("wait" in e.value for e in at.error), [e.value for e in at.error])
+            first = self.new_app()
+            first.text_input[-1].input("student@apex.edu")
+            find_button(first, "Send reset code").click().run()
+            self.assertEqual(first.session_state["auth_step"], "reset")
+            # the cooldown lives in the database, so a second session asking again within it is refused
+            second = self.new_app()
+            second.text_input[-1].input("student@apex.edu")
+            find_button(second, "Send reset code").click().run()
+            self.assertEqual(second.session_state["auth_step"], "main")
+            self.assertTrue(any("wait" in e.value for e in second.error), [e.value for e in second.error])
 
     def test_markdown_in_names_is_escaped_in_messages(self):
         backend = ab.GradeAppBackend()
