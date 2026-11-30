@@ -13,8 +13,8 @@
  * configuration message, while local accounts (the demo accounts and any older local accounts) keep working.
  */
 window.APEX_SUPABASE_CONFIG = {
-  url: '',
-  publishableKey: '',
+  url: 'https://gpzwbeeadxxnuanbcvav.supabase.co',
+  publishableKey: 'sb_publishable_QRynZ9NvQgjU1TzFQcM3fA_AWCJ8Lwl',
   // Must match the OTP length configured in Supabase (Authentication -> Sign In / Providers -> Email -> OTP length).
   otpLength: 6
 };

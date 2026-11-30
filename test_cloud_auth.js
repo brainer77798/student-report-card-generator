@@ -344,6 +344,17 @@ AuthManager.configure({ resendCooldownMs: 0 });
     console.log('✓ Legacy accounts: sign-in and reset stay local; the upgrade checks the password, copies and checks the gradebook, and keeps a backup.');
   }
 
+  // ---------------------------------------------------------------- a new account starts from scratch
+  {
+    const brandNew = StorageManager.loadUserDataForAccount({ id: 'cu_blank', email: 'blank.teacher@school.edu', role: 'faculty', name: 'Blank Teacher', institution: 'Apex' });
+    assert.strictEqual(brandNew.classData.students.length, 0, 'no students, marks or GPA for a new account');
+    assert.strictEqual(brandNew.tasks.length, 0, 'no demo tasks for a new account');
+    assert.strictEqual(brandNew.classData.teacherName, 'Blank Teacher');
+    const demo = StorageManager.loadUserDataForAccount({ id: 'usr_teacher_01', email: 'teacher@apex.edu', role: 'faculty', name: 'Prof', institution: 'Apex' });
+    assert.ok(demo.classData.students.length > 0, 'the named demo account keeps its demo class');
+    console.log('✓ New accounts start blank; only the named demo accounts get demo data.');
+  }
+
   console.log('\nAll cloud account suites passed.');
 })().catch((err) => {
   console.error(err);

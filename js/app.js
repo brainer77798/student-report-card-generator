@@ -23,6 +23,7 @@ document.addEventListener('DOMContentLoaded', () => {
     classData: initialSandbox.classData,
     tasks: initialSandbox.tasks || [],
     activeStudentIndex: 0,
+    draftStudent: null, // a new student being typed in the Studio; joins the class only once it has content
     activeTab: 'studio-panel',
     taskFilter: 'all',
     taskSearch: '',
@@ -33,23 +34,40 @@ document.addEventListener('DOMContentLoaded', () => {
   };
 
   // Helper to get currently active student
+  // A new class has no students. The Studio edits a blank draft that joins the class only once it holds a name,
+  // a roll number or a mark, so an empty record is never saved, counted, ranked or printed.
+  function newDraftStudent() {
+    return {
+      id: `std_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      name: '',
+      rollNo: '',
+      className: state.classData.name,
+      term: state.classData.term,
+      behavior: { conduct: 'A', effort: 'A', teamwork: 'A' },
+      subjects: []
+    };
+  }
+
+  function draftHasContent(draft) {
+    const markEntered = (sub) => sub.obtained !== '' && sub.obtained !== null && sub.obtained !== undefined;
+    return !!(String(draft.name || '').trim() || String(draft.rollNo || '').trim() || draft.subjects.some(markEntered));
+  }
+
+  // Moves the draft into the class once it has content. Returns true when a student was added.
+  function adoptDraftStudent() {
+    const draft = state.draftStudent;
+    if (!draft || !draftHasContent(draft)) return false;
+    state.classData.students.push(draft);
+    state.activeStudentIndex = state.classData.students.length - 1;
+    state.draftStudent = null;
+    return true;
+  }
+
   function getCurrentStudent() {
     if (!state.classData.students || state.classData.students.length === 0) {
-      state.classData.students = [{
-        id: 'std_default',
-        name: 'New Student',
-        rollNo: '2026-001',
-        className: state.classData.name,
-        term: state.classData.term,
-        behavior: { conduct: 'A', effort: 'A', teamwork: 'A' },
-        // Marks start blank (= not entered yet) so nothing invented ever reaches a report card or the class average
-        subjects: [
-          { id: 1, name: 'Mathematics', obtained: '', max: 100, credits: 1 },
-          { id: 2, name: 'Science', obtained: '', max: 100, credits: 1 },
-          { id: 3, name: 'English', obtained: '', max: 100, credits: 1 }
-        ]
-      }];
+      if (!state.draftStudent) state.draftStudent = newDraftStudent();
       state.activeStudentIndex = 0;
+      return state.draftStudent;
     }
     if (state.activeStudentIndex >= state.classData.students.length) {
       state.activeStudentIndex = 0;
@@ -831,6 +849,7 @@ document.addEventListener('DOMContentLoaded', () => {
       state.currentUser = null;
       state.tasks = [];
       state.otp = null;
+      state.draftStudent = null;
       const guestSandbox = StorageManager.loadUserDataForAccount(null);
       state.classData = guestSandbox.classData;
       state.activeStudentIndex = 0;
@@ -942,6 +961,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function handleSignInSuccess(user) {
     flushAutoSave(); // save pending edits to whoever was active before switching workspace
     state.currentUser = user;
+    state.draftStudent = null;
     const sandbox = StorageManager.loadUserDataForAccount(user);
     state.classData = sandbox.classData;
     state.tasks = sandbox.tasks || [];
@@ -1324,7 +1344,7 @@ document.addEventListener('DOMContentLoaded', () => {
     student.subjects.push({
       id: nextId,
       name: `Subject ${student.subjects.length + 1}`,
-      obtained: 80,
+      obtained: '', // blank until the teacher enters a mark
       max: 100,
       credits: 1.0
     });
@@ -1403,9 +1423,27 @@ document.addEventListener('DOMContentLoaded', () => {
   // =========================================================================
   // LIVE DASHBOARD & REAL-TIME ANALYTICS
   // =========================================================================
+  // Shown until at least one mark is entered: no 0%, no F and no GPA 0.00 for a student who has not been graded yet
+  function showNoMarksYet() {
+    livePercentageEl.textContent = '—';
+    liveMarksRatioEl.textContent = 'No marks entered yet';
+    liveStatusPill.textContent = 'Not started';
+    liveStatusPill.className = 'status-pill status-warning';
+    liveGradeEl.textContent = '—';
+    liveGpaEl.textContent = '—';
+    liveTierEl.textContent = 'Add subjects and marks';
+    livePassCountEl.textContent = '0 / 0';
+    updateChallengeDiagnostics(null);
+    renderSubjectBars([]);
+  }
+
   function updateLiveDashboard() {
     const student = getCurrentStudent();
     const validSubjects = student.subjects.filter(s => typeof s.obtained === 'number' && !isNaN(s.obtained) && typeof s.max === 'number' && s.max > 0);
+    if (validSubjects.length === 0) {
+      showNoMarksYet();
+      return;
+    }
 
     const report = GradeCalculator.generateReportCard(student, validSubjects, {
       systemKey: state.classData.gradingSystem || 'standard',
@@ -1506,6 +1544,15 @@ document.addEventListener('DOMContentLoaded', () => {
   function populateReportCard() {
     const student = getCurrentStudent();
     const validSubjects = student.subjects.filter(s => typeof s.obtained === 'number' && !isNaN(s.obtained) && typeof s.max === 'number' && s.max > 0);
+    if (validSubjects.length === 0) {
+      printableReportCard.className = 'report-card-wrapper';
+      printableReportCard.innerHTML = `<div style="padding: 2.5rem 1.5rem; text-align: center; color: var(--text-muted);">
+        <div style="font-size: 2rem;">📜</div>
+        <h3 style="margin: 0.5rem 0;">No report card yet</h3>
+        <p style="font-size: 0.9rem;">Add a student with at least one subject and mark in Student Studio. The official report card appears here.</p>
+      </div>`;
+      return;
+    }
 
     const report = GradeCalculator.generateReportCard(student, validSubjects, {
       systemKey: state.classData.gradingSystem || 'standard',
@@ -1617,9 +1664,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const cohort = GradeCalculator.computeCohortAnalytics(studentReports, state.classData.gradingSystem || 'standard');
 
-    if (cohortAvgEl) cohortAvgEl.textContent = `${cohort.classAverage}%`;
-    if (cohortMedianEl) cohortMedianEl.textContent = `${cohort.classMedian}%`;
-    if (cohortPassRateEl) cohortPassRateEl.textContent = `${cohort.passRate}%`;
+    const anyGraded = cohort.gradedCount > 0;
+    if (cohortAvgEl) cohortAvgEl.textContent = anyGraded ? `${cohort.classAverage}%` : '—';
+    if (cohortMedianEl) cohortMedianEl.textContent = anyGraded ? `${cohort.classMedian}%` : '—';
+    if (cohortPassRateEl) cohortPassRateEl.textContent = anyGraded ? `${cohort.passRate}%` : '—';
     if (cohortCountEl) cohortCountEl.textContent = cohort.studentCount;
     if (cohortTopScorerEl) {
       cohortTopScorerEl.textContent = cohort.topPerformers.length > 0
@@ -1635,8 +1683,18 @@ document.addEventListener('DOMContentLoaded', () => {
       r.student.rollNo.toLowerCase().includes(filter)
     );
 
+    if (filtered.length === 0) {
+      const empty = document.createElement('tr');
+      const message = state.classData.students.length === 0
+        ? 'No students yet. Add your first student in Student Studio, or import a CSV roster.'
+        : 'No student matches this search.';
+      empty.innerHTML = `<td colspan="7" style="text-align: center; padding: 1.5rem; color: var(--text-muted);">${message}</td>`;
+      rosterTableBody.appendChild(empty);
+    }
+
     filtered.forEach((item) => {
       const tr = document.createElement('tr');
+      const graded = item.summary.status !== 'NO SUBJECTS';
       const rankBadge = item.summary.classRank === null
         ? '<span class="rank-badge" title="No marks entered yet">-</span>'
         : item.summary.classRank === 1
@@ -1651,8 +1709,8 @@ document.addEventListener('DOMContentLoaded', () => {
         <td style="text-align: center;">${rankBadge}</td>
         <td><strong>${escapeHtml(item.student.name)}</strong></td>
         <td><code>${escapeHtml(item.student.rollNo)}</code></td>
-        <td style="text-align: center; font-weight: 700;">${item.summary.overallPercentage.toFixed(2)}%</td>
-        <td style="text-align: center;"><span style="font-weight: 700;">${item.summary.overallGrade}</span></td>
+        <td style="text-align: center; font-weight: 700;">${graded ? `${item.summary.overallPercentage.toFixed(2)}%` : '—'}</td>
+        <td style="text-align: center;"><span style="font-weight: 700;">${graded ? item.summary.overallGrade : '—'}</span></td>
         <td style="text-align: center;"><span class="status-pill ${item.summary.statusClass}" style="padding: 0.15rem 0.55rem; font-size: 0.725rem;">${item.summary.statusBadge}</span></td>
         <td style="text-align: right;">
           <button type="button" class="btn btn-outline btn-sm view-std-report-btn" data-index="${item.index}">
@@ -1833,8 +1891,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
   batchPrintBtn?.addEventListener('click', () => {
     let allHtml = '';
+    const gradedStudents = state.classData.students.filter(std => std.subjects.some(s => typeof s.obtained === 'number' && !isNaN(s.obtained) && s.max > 0));
+    if (gradedStudents.length === 0) {
+      showToast('No report cards to print yet: enter marks for a student first.');
+      return;
+    }
 
-    state.classData.students.forEach((std) => {
+    gradedStudents.forEach((std) => {
       const valid = std.subjects.filter(s => typeof s.obtained === 'number' && !isNaN(s.obtained) && typeof s.max === 'number' && s.max > 0);
       const rep = GradeCalculator.generateReportCard(std, valid, {
         systemKey: state.classData.gradingSystem || 'standard',
@@ -2712,10 +2775,16 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   function performAutoSave() {
+    const adopted = adoptDraftStudent();
     const payload = { classData: state.classData, tasks: state.tasks, preferences: { theme: state.theme } };
     const saved = state.currentUser
       ? StorageManager.saveUserDataForAccount(state.currentUser, payload)
       : StorageManager.saveActiveClass(state.classData);
+    if (adopted) {
+      syncStudentDropdown();
+      renderRosterTable();
+      updateLiveDashboard();
+    }
     if (saveStatusIndicator) {
       saveStatusIndicator.textContent = saved ? '✓ Auto-Saved' : '⚠ Not saved: browser storage is full or disabled';
       saveStatusIndicator.style.opacity = '1';

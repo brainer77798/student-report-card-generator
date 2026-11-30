@@ -202,6 +202,38 @@ const StorageManager = (() => {
   /**
    * Generates default initial sandbox data based on role and identity
    */
+  /**
+   * The empty workspace every new account gets. The demo seeds above are kept only for the three demo addresses.
+   */
+  function createBlankSandbox({ user, email, role, name, institution }) {
+    const owner = user || {};
+    const isStudent = role === 'student';
+    return {
+      userId: owner.id || `usr_${Date.now()}`,
+      email,
+      role,
+      classData: {
+        id: `cls_${owner.id || Date.now()}`,
+        name: isStudent ? `${name} - Personal Workspace` : `${name} - Class Gradebook`,
+        academicYear: '2026-2027',
+        term: 'Current Semester Final Examination',
+        schoolName: institution,
+        schoolMotto: '',
+        schoolAddress: '',
+        principalName: '',
+        teacherName: isStudent ? '' : name,
+        gradingSystem: 'standard',
+        passingPercentage: 40.0,
+        enableWeights: false,
+        reportCardTemplate: 'ivy',
+        students: []
+      },
+      tasks: [],
+      preferences: { theme: 'light', reportCardTemplate: 'ivy' },
+      updatedAt: new Date().toISOString()
+    };
+  }
+
   function createInitialSandboxForUser(user) {
     const role = (user && user.role) ? user.role : 'student';
     const email = (user && user.email) ? user.email.toLowerCase() : '';
@@ -209,8 +241,8 @@ const StorageManager = (() => {
     const institution = (user && user.institution) ? user.institution : 'Apex International Academy';
     const rollNo = (user && user.rollNo) ? user.rollNo : '2026-ST-001';
 
-    // 1. Pre-seeded Faculty Demo Account
-    if (email === 'teacher@apex.edu' || role === 'faculty') {
+    // 1. Pre-seeded Faculty Demo Account (only the named demo address: every other account starts blank)
+    if (email === 'teacher@apex.edu') {
       return {
         userId: user.id || 'usr_teacher_01',
         email: email || 'teacher@apex.edu',
@@ -308,7 +340,7 @@ const StorageManager = (() => {
     }
 
     // 3. Pre-seeded Administrator Demo Account
-    if (email === 'admin@apex.edu' || role === 'admin') {
+    if (email === 'admin@apex.edu') {
       return {
         userId: user.id || 'usr_admin_01',
         email: email || 'admin@apex.edu',
@@ -339,75 +371,9 @@ const StorageManager = (() => {
       };
     }
 
-    // 4. Any newly registered student account (Independent Sandbox)
-    return {
-      userId: user.id || `usr_${Date.now()}`,
-      email: email,
-      role: 'student',
-      classData: {
-        id: `cls_${user.id || Date.now()}`,
-        name: `${name} - Academic Workspace`,
-        academicYear: '2026-2027',
-        term: 'Current Semester Academic Term',
-        schoolName: institution,
-        schoolMotto: 'Dedicated to Educational Excellence',
-        schoolAddress: 'Campus Academic Complex',
-        principalName: 'Dean of Academic Affairs',
-        teacherName: 'Assigned Faculty Advisor',
-        gradingSystem: 'standard',
-        passingPercentage: 40.0,
-        enableWeights: false,
-        reportCardTemplate: 'ivy',
-        students: [
-          {
-            id: `std_${user.id || Date.now()}`,
-            name: name,
-            rollNo: rollNo,
-            className: 'Personal Academic Track',
-            term: 'Current Semester Final',
-            attendance: { present: 96, total: 100, percentage: 96.0 },
-            behavior: { conduct: 'A', effort: 'A', teamwork: 'A' },
-            subjects: [
-              { id: 1, name: 'Mathematics', obtained: 88, max: 100, credits: 4 },
-              { id: 2, name: 'Natural Sciences', obtained: 82, max: 100, credits: 4 },
-              { id: 3, name: 'English & Literature', obtained: 79, max: 100, credits: 3 },
-              { id: 4, name: 'Social Studies & History', obtained: 91, max: 100, credits: 3 }
-            ]
-          }
-        ]
-      },
-      tasks: [
-        {
-          id: `tsk_init_1_${Date.now()}`,
-          title: `Customize your enrolled subjects & enter obtained scores`,
-          subject: 'Mathematics',
-          priority: 'high',
-          dueDate: new Date(Date.now() + 86400000 * 2).toISOString().slice(0, 10),
-          completed: false,
-          createdAt: new Date().toISOString()
-        },
-        {
-          id: `tsk_init_2_${Date.now()}`,
-          title: `Analyze strongest & weakest areas in Subject Diagnostics`,
-          subject: 'English & Literature',
-          priority: 'medium',
-          dueDate: new Date(Date.now() + 86400000 * 4).toISOString().slice(0, 10),
-          completed: false,
-          createdAt: new Date().toISOString()
-        },
-        {
-          id: `tsk_init_3_${Date.now()}`,
-          title: `Generate, verify, and export your official report card`,
-          subject: 'General Academic',
-          priority: 'low',
-          dueDate: new Date(Date.now() + 86400000 * 7).toISOString().slice(0, 10),
-          completed: false,
-          createdAt: new Date().toISOString()
-        }
-      ],
-      preferences: { theme: 'light', reportCardTemplate: 'ivy' },
-      updatedAt: new Date().toISOString()
-    };
+    // 4. Every other account (all new accounts): an empty workspace. Nothing is invented: no students, marks,
+    //    attendance or tasks, so the GPA and the class average only ever show what the user has entered.
+    return createBlankSandbox({ user, email, role, name, institution });
   }
 
   /**

@@ -30,8 +30,12 @@ const ROOT = __dirname;
 const ORIGIN = 'http://localhost:3000/';
 
 // Serves the project's own files for the fake origin and never touches the real network.
+// The shipped config points at a real project. The UI tests must never reach it, so they always load an empty config.
+const TEST_CLOUD_CONFIG = "window.APEX_SUPABASE_CONFIG = { url: '', publishableKey: '', otpLength: 6 };";
+
 class LocalOnly extends ResourceLoader {
   fetch(url) {
+    if (url.startsWith(ORIGIN) && url.endsWith('/js/supabase-config.js')) return Promise.resolve(Buffer.from(TEST_CLOUD_CONFIG));
     if (url.startsWith(ORIGIN)) {
       try {
         return Promise.resolve(fs.readFileSync(path.join(ROOT, decodeURIComponent(url.slice(ORIGIN.length).split('?')[0]))));
@@ -438,6 +442,25 @@ const okFetch = (calls) => async (url, init) => {
     assert.strictEqual(d.getElementById('dd-user-email').textContent, 'new.teacher@school.edu');
     assert.strictEqual(d.getElementById('user-name-disp').textContent, 'Real');
     assert.ok(!d.getElementById('auth-modal').classList.contains('active'), 'confirmed: the dialog closes and the account is in');
+    // a brand-new account starts from scratch: no students, no GPA, no 0% or F anywhere
+    assert.strictEqual(d.getElementById('cohort-count').textContent, '0');
+    assert.strictEqual(d.getElementById('cohort-avg').textContent, '—');
+    assert.strictEqual(d.getElementById('live-gpa').textContent, '—');
+    assert.strictEqual(d.getElementById('live-percentage').textContent, '—');
+    assert.match(d.getElementById('roster-table-body').textContent, /No students yet/);
+    // the workspace panels only: the sign-in dialog still offers the demo accounts by name
+    const workspaceText = [...d.querySelectorAll('.view-panel')].map(p => p.textContent).join(' ');
+    const leak = workspaceText.match(/.{0,40}(\b0\.00\b|Alexander|Ethan|Samantha|Marcus Holloway|Vance).{0,40}/);
+    assert.ok(!leak, 'no demo numbers or names: ' + (leak && JSON.stringify(leak[0])));
+    // typing a student's name in the Studio adds that student to the class (the draft becomes real)
+    d.getElementById('student-name').value = 'Ada Lovelace';
+    d.getElementById('student-name').dispatchEvent(new w.Event('input', { bubbles: true }));
+    await sleep(700);
+    assert.strictEqual(d.getElementById('cohort-count').textContent, '1', 'the new student is in the class');
+    assert.match(d.getElementById('roster-table-body').textContent, /Ada Lovelace/);
+    assert.strictEqual(d.getElementById('cohort-avg').textContent, '—', 'without marks there is still no average');
+    const saved = JSON.parse(w.localStorage.getItem(Object.keys(w.localStorage).find(k => k.includes('sandbox')) || 'none') || 'null');
+    assert.ok(saved === null || saved.classData.students.length === 1, 'the saved workspace has exactly one student');
     assert.deepStrictEqual(w.__errors, [], 'no script errors: ' + w.__errors.join(' | '));
     w.close();
     console.log('✓ Web UI: cloud sign-up sends a code, never shows it, and the code signs the new account in.');
