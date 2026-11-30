@@ -1,20 +1,15 @@
 /**
  * Student Grade & Report Card Generator
  * Advanced Input Validation, CSV Parser & Error Handling Module (validator.js)
- *
+ * 
  * Includes:
  * - Single student & subject field validation
  * - Weighted credits boundary checks
- * - Attendance, roll-number uniqueness and settings validation
- * - RFC-4180 style CSV roster parser (quoted fields, escaped quotes, CRLF, BOM,
- *   comma / semicolon / tab delimiters) with row-level error reporting
- * - Account form validation (email, display name, password strength)
+ * - CSV Roster Parser & format validator
+ * - Batch student data validation
  */
 
 const FormValidator = (() => {
-  const MAX_CSV_STUDENTS = 500;
-  const MAX_CSV_SUBJECTS = 30;
-
   function sanitizeString(str) {
     if (typeof str !== 'string') return '';
     return str.trim().replace(/[<>]/g, '');
@@ -26,7 +21,7 @@ const FormValidator = (() => {
   function validateStudentInfo(student) {
     const errors = {};
 
-    const name = String(student.name || '').trim();
+    const name = (student.name || '').trim();
     if (!name) {
       errors.name = 'Student Name is required.';
     } else if (name.length < 2) {
@@ -35,7 +30,7 @@ const FormValidator = (() => {
       errors.name = 'Student Name cannot exceed 60 characters.';
     }
 
-    const rollNo = String(student.rollNo || '').trim();
+    const rollNo = (student.rollNo || '').trim();
     if (!rollNo) {
       errors.rollNo = 'Roll / ID number is required.';
     } else if (rollNo.length > 25) {
@@ -49,61 +44,6 @@ const FormValidator = (() => {
   }
 
   /**
-   * Roll numbers must be unique inside one roster (case-insensitive).
-   * Returns an error string, or '' when fine.
-   */
-  function validateRollUnique(rollNo, students, currentIndex) {
-    const wanted = String(rollNo || '').trim().toLowerCase();
-    if (!wanted) return '';
-    const clash = (students || []).findIndex((s, i) =>
-      i !== currentIndex && String(s.rollNo || '').trim().toLowerCase() === wanted);
-    return clash === -1
-      ? ''
-      : `Roll number "${String(rollNo).trim()}" is already used by ${students[clash].name || 'another student'}.`;
-  }
-
-  /**
-   * Attendance: both blank = "not recorded" (allowed). Otherwise present must be
-   * between 0 and total, and total between 1 and 366.
-   */
-  function validateAttendance(present, total) {
-    const errors = {};
-    const blank = (v) => v === '' || v === null || v === undefined;
-    if (blank(present) && blank(total)) return { isValid: true, errors };
-
-    const p = Number(present);
-    const t = Number(total);
-    if (blank(total) || isNaN(t) || t < 1 || t > 366) {
-      errors.total = 'Total days must be between 1 and 366.';
-    }
-    if (blank(present) || isNaN(p) || p < 0) {
-      errors.present = 'Days present must be 0 or more.';
-    } else if (!errors.total && p > t) {
-      errors.present = `Days present (${p}) cannot exceed total days (${t}).`;
-    }
-    return { isValid: Object.keys(errors).length === 0, errors };
-  }
-
-  /**
-   * Institution settings modal validation.
-   */
-  function validateSettings(cfg) {
-    const errors = {};
-    if (!String(cfg.schoolName || '').trim()) errors.schoolName = 'School name is required.';
-    else if (String(cfg.schoolName).trim().length > 80) errors.schoolName = 'School name cannot exceed 80 characters.';
-    if (!String(cfg.name || '').trim()) errors.name = 'Class name is required.';
-    if (!String(cfg.term || '').trim()) errors.term = 'Academic term is required.';
-
-    const pass = Number(cfg.passingPercentage);
-    if (cfg.passingPercentage === '' || cfg.passingPercentage === null || cfg.passingPercentage === undefined || isNaN(pass)) {
-      errors.passingPercentage = 'Enter a passing percentage.';
-    } else if (pass < 30 || pass > 60) {
-      errors.passingPercentage = 'Passing threshold must be between 30% and 60%.';
-    }
-    return { isValid: Object.keys(errors).length === 0, errors };
-  }
-
-  /**
    * Validates single subject row including credits
    */
   function validateSubjectRow(subject, index = 0) {
@@ -111,7 +51,7 @@ const FormValidator = (() => {
     const rowNum = index + 1;
 
     // Subject Name Validation
-    const name = String(subject.name || '').trim();
+    const name = (subject.name || '').trim();
     if (!name) {
       errors.name = `Subject #${rowNum}: Name cannot be empty.`;
     } else if (name.length > 50) {
@@ -155,7 +95,7 @@ const FormValidator = (() => {
     // Credits / Weight Validation (optional, defaults to 1)
     if (subject.credits !== undefined && subject.credits !== '' && subject.credits !== null) {
       const numCredits = Number(subject.credits);
-      if (isNaN(numCredits) || numCredits < 0.1 || numCredits > 20) {
+      if (isNaN(numCredits) || numCredits <= 0 || numCredits > 20) {
         errors.credits = `Subject #${rowNum}: Credits must be between 0.1 and 20.`;
       }
     }
@@ -183,11 +123,11 @@ const FormValidator = (() => {
       const rowResult = validateSubjectRow(subj, idx);
       rowErrors[idx] = rowResult.errors;
 
-      const trimmedName = String(subj.name || '').trim().toLowerCase();
+      const trimmedName = (subj.name || '').trim().toLowerCase();
       if (trimmedName) {
         if (seenNames.has(trimmedName)) {
           const firstIdx = seenNames.get(trimmedName) + 1;
-          rowErrors[idx].name = `Subject #${idx + 1} ("${String(subj.name).trim()}") is a duplicate of Subject #${firstIdx}.`;
+          rowErrors[idx].name = `Subject #${idx + 1} ("${subj.name}") is a duplicate of Subject #${firstIdx}.`;
         } else {
           seenNames.set(trimmedName, idx);
         }
@@ -203,249 +143,126 @@ const FormValidator = (() => {
     };
   }
 
-  // ==========================================================================
-  // Account form validation (used by the sign-in / create-account screen)
-  // ==========================================================================
-  const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-
-  function validateEmail(email) {
-    const e = String(email || '').trim();
-    if (!e) return 'Email address is required.';
-    if (e.length > 120) return 'Email address is too long.';
-    if (!EMAIL_PATTERN.test(e)) return 'Enter a valid email address (for example name@school.edu).';
-    return '';
-  }
-
-  function validateDisplayName(name) {
-    const n = String(name || '').trim();
-    if (!n) return 'Your name is required.';
-    if (n.length < 2) return 'Name must be at least 2 characters.';
-    if (n.length > 60) return 'Name cannot exceed 60 characters.';
-    return '';
-  }
-
-  /** Password rules: 8-128 chars with at least one letter and one number. */
-  function validatePassword(password) {
-    const p = String(password || '');
-    if (!p) return 'Password is required.';
-    if (p.length < 8) return 'Password must be at least 8 characters.';
-    if (p.length > 128) return 'Password cannot exceed 128 characters.';
-    if (!/[A-Za-z]/.test(p) || !/[0-9]/.test(p)) return 'Password must contain at least one letter and one number.';
-    return '';
-  }
-
-  /** 0 (empty) .. 4 (strong) - drives the strength meter on the sign-up form. */
-  function passwordStrength(password) {
-    const p = String(password || '');
-    if (!p) return 0;
-    let score = 0;
-    if (p.length >= 8) score++;
-    if (p.length >= 12) score++;
-    if (/[a-z]/.test(p) && /[A-Z]/.test(p)) score++;
-    if (/[0-9]/.test(p) && /[^A-Za-z0-9]/.test(p)) score++;
-    return Math.min(4, Math.max(1, score));
-  }
-
-  // ==========================================================================
-  // CSV helpers
-  // ==========================================================================
-
   /**
-   * Parse CSV text into rows of cells. Handles quoted cells containing the
-   * delimiter, doubled quotes ("") and line breaks, plus CRLF and a BOM.
+   * CSV Roster Parser & Validator
+   * Accepts CSV text formatted as:
+   * StudentName,RollNo,Class,Subject1:Obtained/Max,Subject2:Obtained/Max...
+   * Or tabular header: Name,Roll,Subject1,Subject2...
    */
-  function parseCSVText(text, delimiter = ',') {
-    const src = String(text || '').replace(/^﻿/, '');
+  /**
+   * RFC 4180 style tokenizer: quoted fields may contain commas, doubled quotes and line breaks.
+   */
+  function parseCSVRows(text) {
+    let src = String(text || '');
+    if (src.charCodeAt(0) === 0xFEFF) src = src.slice(1); // strip BOM from Excel exports
     const rows = [];
     let row = [];
-    let cell = '';
+    let field = '';
     let inQuotes = false;
-    let sawContent = false;
 
     for (let i = 0; i < src.length; i++) {
       const ch = src[i];
       if (inQuotes) {
         if (ch === '"') {
-          if (src[i + 1] === '"') { cell += '"'; i++; } else { inQuotes = false; }
+          if (src[i + 1] === '"') { field += '"'; i++; } else { inQuotes = false; }
         } else {
-          cell += ch;
+          field += ch;
         }
-      } else if (ch === '"' && cell === '') {
+      } else if (ch === '"') {
         inQuotes = true;
-        sawContent = true;
-      } else if (ch === delimiter) {
-        row.push(cell);
-        cell = '';
-        sawContent = true;
+      } else if (ch === ',') {
+        row.push(field);
+        field = '';
       } else if (ch === '\n' || ch === '\r') {
         if (ch === '\r' && src[i + 1] === '\n') i++;
-        if (sawContent || cell !== '') {
-          row.push(cell);
-          rows.push(row);
-        }
+        row.push(field);
+        field = '';
+        rows.push(row);
         row = [];
-        cell = '';
-        sawContent = false;
       } else {
-        cell += ch;
-        sawContent = true;
+        field += ch;
       }
     }
-    if (sawContent || cell !== '') {
-      row.push(cell);
-      rows.push(row);
-    }
-
-    if (inQuotes) {
-      return { rows, error: 'The CSV has an unclosed quotation mark.' };
-    }
-    return { rows, error: '' };
-  }
-
-  function detectDelimiter(headerLine) {
-    const candidates = [',', ';', '\t'];
-    let best = ',';
-    let bestCount = -1;
-    candidates.forEach(d => {
-      const count = headerLine.split(d).length - 1;
-      if (count > bestCount) { best = d; bestCount = count; }
-    });
-    return best;
-  }
-
-  /** Undo the leading apostrophe that exports add to neutralise spreadsheet formulas. */
-  function unformulaEscape(value) {
-    return /^'[=+\-@\t\r]/.test(value) ? value.slice(1) : value;
+    row.push(field);
+    rows.push(row);
+    return rows.filter(r => r.some(cell => cell.trim().length > 0));
   }
 
   /**
-   * CSV Roster Parser & Validator
-   * Expected header: Student Name, Roll Number, Class, <Subject 1>, <Subject 2> ...
-   * Subject cells are "obtained/max" (e.g. 95/100) or just "obtained" (max defaults to 100).
-   * An empty subject cell means the student does not take that subject.
-   * The whole file is rejected (with row-level messages) if anything is invalid, so a
-   * bad import can never silently replace a good roster.
+   * Exported cells that start with = + - @ are prefixed with an apostrophe so spreadsheets do not
+   * execute them as formulas; undo that prefix when the file is imported again.
    */
-  function parseCSVToRoster(csvText, defaults = {}) {
-    const text = String(csvText || '');
-    if (!text.trim()) {
-      return { success: false, error: 'The CSV file is empty.' };
-    }
+  function unprotectCell(value) {
+    const v = String(value === undefined || value === null ? '' : value).trim();
+    return /^'[=+\-@]/.test(v) ? v.slice(1) : v;
+  }
 
-    const firstLine = text.replace(/^﻿/, '').split(/\r?\n/).find(l => l.trim().length > 0) || '';
-    const delimiter = detectDelimiter(firstLine);
-    const parsed = parseCSVText(text, delimiter);
-    if (parsed.error) return { success: false, error: parsed.error };
-
-    const rows = parsed.rows.filter(r => r.some(c => String(c).trim() !== ''));
+  function parseCSVToRoster(csvText) {
+    const rows = parseCSVRows(csvText);
     if (rows.length < 2) {
       return { success: false, error: 'CSV file must contain a header row and at least one student row.' };
     }
 
-    const headers = rows[0].map(h => String(h).trim());
+    const headers = rows[0].map(unprotectCell);
     if (headers.length < 4) {
-      return { success: false, error: 'CSV must have at least 4 columns: Student Name, Roll Number, Class, and at least one Subject.' };
+      return { success: false, error: 'CSV must have at least 4 columns: Name, Roll Number, Class, and at least one Subject.' };
     }
 
-    const subjectHeaders = headers.slice(3);
-    if (subjectHeaders.some(h => !h)) {
-      return { success: false, error: 'Every subject column needs a heading (found an empty subject heading).' };
-    }
-    if (subjectHeaders.length > MAX_CSV_SUBJECTS) {
-      return { success: false, error: `Too many subject columns (maximum ${MAX_CSV_SUBJECTS}).` };
-    }
-    const seenSubjects = new Set();
-    for (const h of subjectHeaders) {
-      const key = h.toLowerCase();
-      if (seenSubjects.has(key)) return { success: false, error: `Duplicate subject column "${h}".` };
-      seenSubjects.add(key);
-    }
-    if (rows.length - 1 > MAX_CSV_STUDENTS) {
-      return { success: false, error: `Too many students (maximum ${MAX_CSV_STUDENTS} per import).` };
-    }
-
-    const errors = [];
+    // Expected standard columns: Name, Roll, Class, [Subjects...]
     const students = [];
-    const seenRolls = new Map();
+    const warnings = [];
+    const subjectHeaders = headers.slice(3);
 
     for (let i = 1; i < rows.length; i++) {
-      const cols = rows[i].map(c => String(c).trim());
-      const lineNo = i + 1;
+      const cols = rows[i].map(unprotectCell);
+      if (cols.length < 2) continue;
 
-      const name = unformulaEscape(cols[0] || '');
-      const roll = unformulaEscape(cols[1] || '');
-      const className = unformulaEscape(cols[2] || '') || defaults.className || 'General';
-
-      if (!name) errors.push(`Row ${lineNo}: student name is missing.`);
-      else if (name.length > 60) errors.push(`Row ${lineNo}: student name is longer than 60 characters.`);
-      if (!roll) errors.push(`Row ${lineNo}: roll number is missing.`);
-      else if (roll.length > 25) errors.push(`Row ${lineNo}: roll number is longer than 25 characters.`);
-      else if (seenRolls.has(roll.toLowerCase())) errors.push(`Row ${lineNo}: roll number "${roll}" is already used on row ${seenRolls.get(roll.toLowerCase())}.`);
-      else seenRolls.set(roll.toLowerCase(), lineNo);
+      const name = cols[0] || `Student ${i}`;
+      const roll = cols[1] || `R-${i}`;
+      const className = cols[2] || 'General';
 
       const subjects = [];
       subjectHeaders.forEach((subName, sIdx) => {
         const val = cols[3 + sIdx];
-        if (val === undefined || val === '') return; // student does not take this subject
+        if (!subName || val === undefined || val === '') return; // blank cell: not enrolled in this subject
 
         let obt;
         let max = 100;
         if (val.includes('/')) {
           const parts = val.split('/');
-          if (parts.length !== 2 || parts[0].trim() === '' || parts[1].trim() === '') {
-            errors.push(`Row ${lineNo}, "${subName}": "${val}" is not in the form obtained/max.`);
-            return;
-          }
           obt = Number(parts[0]);
           max = Number(parts[1]);
         } else {
           obt = Number(val);
         }
-
-        if (!isFinite(obt) || !isFinite(max)) {
-          errors.push(`Row ${lineNo}, "${subName}": "${val}" is not a valid number.`);
-        } else if (max <= 0 || max > 1000) {
-          errors.push(`Row ${lineNo}, "${subName}": max marks must be between 1 and 1000.`);
-        } else if (obt < 0) {
-          errors.push(`Row ${lineNo}, "${subName}": marks cannot be negative.`);
-        } else if (obt > max) {
-          errors.push(`Row ${lineNo}, "${subName}": obtained marks (${obt}) exceed max (${max}).`);
-        } else {
-          subjects.push({
-            id: subjects.length + 1,
-            name: subName,
-            obtained: obt,
-            max,
-            credits: 1.0
-          });
+        if (!Number.isFinite(obt) || !Number.isFinite(max) || max <= 0 || obt < 0 || obt > max) {
+          warnings.push(`Row ${i + 1} (${name}) '${subName}': skipped invalid score '${val}'.`);
+          return;
         }
+        subjects.push({
+          id: sIdx + 1,
+          name: subName,
+          obtained: obt,
+          max: max,
+          credits: 1.0
+        });
       });
 
-      if (subjects.length === 0 && name) {
-        errors.push(`Row ${lineNo}: "${name}" has no subject marks.`);
-      }
-
       students.push({
-        id: 'std_csv_' + Date.now().toString(36) + '_' + i,
+        id: 'std_csv_' + i,
         name,
         rollNo: roll,
         className,
-        term: defaults.term || 'Term Final Examination',
-        schoolName: defaults.schoolName || 'Apex International Academy',
-        attendance: null,
+        term: 'Term Final Examination',
+        schoolName: 'Apex International Academy',
         subjects
       });
-    }
-
-    if (errors.length > 0) {
-      const shown = errors.slice(0, 6).join('\n');
-      const more = errors.length > 6 ? `\n...and ${errors.length - 6} more problem(s).` : '';
-      return { success: false, error: `${errors.length} problem(s) found - nothing was imported:\n${shown}${more}`, errors };
     }
 
     return {
       success: true,
       students,
+      warnings,
       count: students.length
     };
   }
@@ -453,16 +270,9 @@ const FormValidator = (() => {
   return {
     sanitizeString,
     validateStudentInfo,
-    validateRollUnique,
-    validateAttendance,
-    validateSettings,
     validateSubjectRow,
     validateAllSubjects,
-    validateEmail,
-    validateDisplayName,
-    validatePassword,
-    passwordStrength,
-    parseCSVText,
+    parseCSVRows,
     parseCSVToRoster
   };
 })();

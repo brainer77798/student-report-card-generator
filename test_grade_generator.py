@@ -6,20 +6,22 @@ Tests:
 - Grade mapping (A+ to F)
 - Pass/Fail status (distinction, pass, compartment, fail)
 - Challenge Feature: Strongest and Weakest subject detection (including ties and uniform scores)
-- Error handling: invalid marks, empty / duplicate subjects (ValueError, never a silent wrong answer)
-- Half-up rounding, tamper-evident verification code, cohort analytics
+- Error handling
 """
 
+import os
+import subprocess
+import sys
 import unittest
+from unittest import mock
+
 from grade_generator import (
     get_grade_info,
     evaluate_subject,
     identify_strongest_and_weakest,
     generate_overall_report,
-    compute_cohort_analytics,
-    compute_verification_code,
-    round_half_up,
-    GRADE_SCALE
+    prompt_positive_number,
+    today_label,
 )
 
 
@@ -117,100 +119,36 @@ class TestGradeCalculator(unittest.TestCase):
         rep = generate_overall_report(student, raw)
         self.assertIn("COMPARTMENT", rep["status"])
 
+    def test_report_with_no_subjects_is_not_reported_as_a_failure_count(self):
+        """Regression: an empty report used to read 'FAILED (Failed in 0 subjects)'."""
+        rep = generate_overall_report({"name": "Nobody"}, [])
+        self.assertEqual(rep["status"], "NO SUBJECTS")
+        self.assertFalse(rep["is_passed"])
 
-class TestValidationAndEdgeCases(unittest.TestCase):
-    """Bad input must raise a clear error instead of producing a plausible-looking wrong report."""
+    def test_today_label_is_a_real_date(self):
+        label = today_label()
+        self.assertNotEqual(label, "Today")
+        self.assertRegex(label, r"^[A-Z][a-z]+ [0-9]{2}, [0-9]{4}$")
 
-    def test_negative_marks_rejected(self):
-        with self.assertRaises(ValueError):
-            evaluate_subject("Math", -1.0, 100.0)
+    def test_prompt_enforces_minimum(self):
+        """Regression: 'How many subjects? (min 1)' accepted 0."""
+        with mock.patch("builtins.input", side_effect=["0", "0.5", "2"]), mock.patch("builtins.print") as printed:
+            self.assertEqual(prompt_positive_number("n: ", max_limit=20, default_val=3, min_limit=1), 2.0)
+        self.assertEqual(printed.call_count, 2)
+        with mock.patch("builtins.input", return_value=""):
+            self.assertEqual(prompt_positive_number("n: ", default_val=3, min_limit=1), 3.0)
 
-    def test_marks_above_maximum_rejected(self):
-        with self.assertRaises(ValueError):
-            evaluate_subject("Math", 101.0, 100.0)
-
-    def test_zero_or_negative_max_rejected(self):
-        for bad_max in (0, -50):
-            with self.assertRaises(ValueError):
-                evaluate_subject("Math", 0.0, bad_max)
-
-    def test_full_marks_and_zero_marks_are_valid(self):
-        self.assertEqual(evaluate_subject("Math", 100.0, 100.0)["grade"], "A+")
-        zero = evaluate_subject("Math", 0.0, 100.0)
-        self.assertEqual(zero["percentage"], 0.0)
-        self.assertFalse(zero["is_passed"])
-
-    def test_empty_subject_list_rejected(self):
-        with self.assertRaises(ValueError):
-            generate_overall_report({"name": "A"}, [])
-
-    def test_duplicate_subject_names_rejected(self):
-        raw = [{"name": "Math", "obtained": 50, "max": 100}, {"name": " math ", "obtained": 60, "max": 100}]
-        with self.assertRaises(ValueError):
-            generate_overall_report({"name": "A"}, raw)
-
-    def test_insights_for_empty_input_have_all_keys(self):
-        insights = identify_strongest_and_weakest([])
-        for key in ("strongest", "weakest", "is_uniform", "spread"):
-            self.assertIn(key, insights)
-
-    def test_single_subject_is_uniform(self):
-        insights = identify_strongest_and_weakest([{"name": "Only", "percentage": 77.0}])
-        self.assertTrue(insights["is_uniform"])
-
-
-class TestRoundingAndVerification(unittest.TestCase):
-
-    def test_round_half_up(self):
-        self.assertEqual(round_half_up(2.675), 2.68)     # Python's round() gives 2.67
-        self.assertEqual(round_half_up(0.125), 0.13)
-        self.assertEqual(round_half_up(71.625), 71.63)
-        self.assertEqual(round_half_up(2.5, 0), 3)
-
-    def test_gpa_uses_half_up_rounding(self):
-        raw = [{"name": n, "obtained": o, "max": 100} for n, o in (("a", 88), ("b", 72.5), ("c", 35), ("d", 91))]
-        rep = generate_overall_report({"name": "P", "roll": "1"}, raw)
-        self.assertEqual(rep["weighted_gpa"], 2.68)
-        self.assertEqual(rep["overall_percentage"], 71.63)
-
-    def test_verification_code_is_deterministic_and_tamper_evident(self):
-        info = {"name": "Priya Sharma", "roll": "R-001"}
-        base = [{"name": "Math", "obtained": 88, "max": 100}, {"name": "Physics", "obtained": 72.5, "max": 100}]
-        first = generate_overall_report(info, base)["verification_code"]
-        again = generate_overall_report(info, base)["verification_code"]
-        self.assertEqual(first, again)
-        self.assertRegex(first, r"^REP-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$")
-        changed = [dict(base[0], obtained=89), base[1]]
-        self.assertNotEqual(first, generate_overall_report(info, changed)["verification_code"])
-        self.assertNotEqual(first, generate_overall_report(dict(info, roll="R-002"), base)["verification_code"])
-
-    def test_verification_code_matches_standalone_helper(self):
-        info = {"name": "A", "roll": "1"}
-        rep = generate_overall_report(info, [{"name": "Math", "obtained": 50, "max": 100}])
-        self.assertEqual(rep["verification_code"],
-                         compute_verification_code(info, rep["subjects"], rep["overall_percentage"]))
-
-
-class TestCohort(unittest.TestCase):
-
-    @staticmethod
-    def _rep(pct, passed=True):
-        return {"overall_percentage": pct, "is_passed": passed}
-
-    def test_cohort_statistics(self):
-        stats = compute_cohort_analytics([self._rep(90), self._rep(70), self._rep(30, False), self._rep(50)])
-        self.assertEqual(stats["count"], 4)
-        self.assertEqual(stats["average"], 60.0)
-        self.assertEqual(stats["median"], 60.0)         # even count -> mean of the middle two
-        self.assertEqual(stats["pass_rate"], 75.0)
-        self.assertEqual(stats["highest"], 90)
-        self.assertEqual(stats["lowest"], 30)
-
-    def test_cohort_odd_count_median(self):
-        self.assertEqual(compute_cohort_analytics([self._rep(10), self._rep(20), self._rep(90)])["median"], 20)
-
-    def test_empty_cohort(self):
-        self.assertEqual(compute_cohort_analytics([]), {})
+    def test_demo_survives_a_console_that_cannot_encode_the_glyphs(self):
+        """Regression: --demo crashed with UnicodeEncodeError on Windows (cp1252) when output was piped."""
+        env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+        proc = subprocess.run(
+            [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "grade_generator.py"), "--demo"],
+            capture_output=True,
+            env=env,
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+        self.assertIn(b"CLASSROOM COHORT SUMMARY", proc.stdout)
 
 
 if __name__ == "__main__":

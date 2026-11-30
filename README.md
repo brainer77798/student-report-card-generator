@@ -1,116 +1,165 @@
-# 🎓 Apex Grade Studio — Student Grade & Report Card Generator
+# 🎓 Apex Grade Studio & Official Report Card Suite
 
-A browser-based gradebook and report-card generator for teachers, plus a Python command-line companion. Create an account, add your students and subjects, enter marks, and print verifiable report cards. There is no backend and no external service: everything runs in your browser and your data stays on your computer.
+Academic grading, classroom gradebook and report-card generation for teachers, schools and students, in three editions that share the same grading rules:
 
----
+| Edition | What it is | Needs |
+|---|---|---|
+| **Web app** (`index.html` + `js/`) | Zero-install single-page app. Everything runs in the browser and is stored in `localStorage`. | A browser |
+| **Streamlit edition** (`streamlit_app.py` + `app_backend.py`) | Multi-user server app with a real database, e-mail verification, server-enforced roles and per-account private workspaces. | Python 3.10+, `pip install -r requirements.txt` |
+| **CLI** (`grade_generator.py`) | Terminal report card + cohort summary. | Python 3 only |
 
-## 🚀 Quick Start
-
-### 1. Run the web app
-
-```bash
-npm start
-# → http://localhost:3000
-```
-
-If port 3000 is taken, pick another one: `PORT=3917 npm start`.
-(You can also open `index.html` directly from disk, but a local server is the most reliable way to run it. Password hashing uses the browser's WebCrypto, which needs a *secure context* (`https://` or `http://localhost`); wherever it isn't available the app falls back to a built-in hasher with fewer iterations, and accounts still work. Accounts created in one origin — e.g. `localhost:3000` vs. a `file://` copy — are separate, because browsers keep storage per origin.)
-
-### 2. First use
-
-1. Open the app → **Create account** (name, email, optional school, password of 8+ characters with a letter and a number).
-2. **Write down the recovery code** shown once after sign-up. It is the only way to reset a forgotten password (see *Accounts & security* below).
-3. You start with a **blank gradebook** containing one empty student. Fill in the student, add subjects (name, marks obtained, maximum marks, optional credit hours), and watch the dashboard and report card update live.
-4. Prefer to explore first? **Settings → Reset to Sample Class** loads a demo class; **Start Blank Gradebook** wipes it back to empty.
-
-### 3. Python CLI companion
-
-```bash
-python3 grade_generator.py          # interactive: enter one student's subjects
-python3 grade_generator.py --demo   # classroom cohort demo
-# or through npm (finds python3 / python / py automatically):
-npm run cli
-npm run cli:demo
-```
-
-### 4. Tests
-
-```bash
-npm test   # 19 JavaScript test suites + 24 Python unit tests
-```
+It includes the **Challenge feature**: automated diagnostics that identify a student's **strongest** and **weakest** subjects, their deviation from the personal mean, the points needed to reach the next grade, and a 30-minute-a-day recovery plan that can be turned into a study task in one click.
 
 ---
 
-## ✨ Features
-
-### Accounts
-- **Create account / Sign in / Sign out**, "Remember me" (30 days; otherwise the session ends with the tab / 12 h).
-- **Forgot password** via the one-time **recovery code** shown at sign-up (a fresh code is issued after every reset).
-- **Account menu:** change password, delete account (asks for your password and deletes that account's gradebook too).
-- **Separate data per account** — each account has its own gradebook; accounts on the same browser never see each other's students.
-- **Brute-force throttling:** 5 wrong attempts lock that email for 30 s, doubling up to 15 min.
-- A gradebook saved by an older version of this app (before accounts existed) is adopted by the first account you create.
+## 🌟 Features
 
 ### Gradebook & analytics
-- Roster of students with live **class average, median, pass rate, top performers, grade histogram, rank and percentile** (tied marks share a rank: 1, 2, 2, 4).
-- Subjects per student: name, marks obtained, maximum marks, credit hours. Subject lists, presets and marks are validated as you type (no negative marks, marks ≤ max, no duplicate subjects, credits 0.1–20).
-- **Challenge feature:** strongest / weakest subject diagnostics with the gap to the next grade, deviation from the student's mean, and a short improvement plan.
-
-### Grading
-- Four built-in scales: **Standard (A+–F)**, **US 4.0 GPA**, **CBSE 10-point**, **UK honours**; configurable pass mark (30–60 %).
-- **Credit weights ON/OFF:** ON → credit-weighted GPA; OFF → every subject counts equally.
-- GPA / percentages use half-up rounding (2.675 → 2.68).
-- Comment tone: *Balanced*, *Encouraging* or *Rigorous* (each has its own wording for every performance band).
-- Attendance is optional and is shown as "not recorded" if you leave it empty.
+- **Classroom roster** with class average, median, pass rate, distinctions, grade-distribution histogram, ranks (🥇🥈🥉) and percentiles.
+- **Four grading scales:** Standard 7-tier (`A+`…`F`), US 4.0 GPA (`A`…`F` with `+/-`), CBSE 10-point CGPA (`A1`…`E`) and UK Honours (`1st`, `2:1`, `2:2`, `3rd`, `Fail`). Configurable passing threshold.
+- **Credit weighting:** the overall percentage is total obtained ÷ total maximum; credits weight the **GPA** (`Σ GPA × credits ÷ Σ credits`).
+- **Challenge diagnostics:** strongest / weakest subject (ties and uniform scores handled), deviation vs. mean, next-grade deficit, one-click *Convert to Study Action Task*.
+- **Study tasks planner** per account with priorities, due dates, overdue flags, filters and search.
 
 ### Report cards
-- Three templates: **Ivy Prestige**, **Modern Executive**, **STEM Apex**.
-- **Verification code + QR code.** Every card carries a code like `REP-3F9A-01C7-B2E4`, a SHA-256-based fingerprint of the student's roll number, name, grading scale and every subject's marks (change one mark and the code changes). The QR is a real, standards-compliant QR code (checked with the macOS Core Image QR reader) encoding `VERIFY|<code>|<roll>|<percentage>%`.
-- **Signature pad** for teacher and principal (drawn with mouse, pen or touch, saved with the class).
-- **Print / save as PDF** for one card, and **Batch print** for the whole class (one card per page).
+- Three printable templates: 🏛️ **Ivy Prestige**, 🏢 **Modern Executive**, 🔬 **STEM Apex**; single-card and batch printing with page breaks.
+- Attendance, teacher remarks (three tones), signature lines and a **verification code** (e.g. `REP-2026-2026CS10-3FA9C1`) with a deterministic **QR-style stamp**.
+  > The stamp is a visual hash stamp, **not** an ISO 18004 QR code: phone scanners cannot decode it. The printed verification code is the actual reference.
 
 ### Data portability
-- Debounced **auto-save** to the browser (with a visible saved / failed indicator).
-- **CSV export / import** (quotes, commas inside names, `;` or tab delimiters, `95/100` marks, blank cell = student doesn't take that subject; a bad file is rejected as a whole with row-by-row error messages). Exported CSVs neutralise spreadsheet formulas (`=`, `+`, `-`, `@`).
-- **JSON backup / restore** of the entire class.
+- CSV export / import (quoted names, `92/100` or `92` scores, blank cell = not enrolled, invalid cells reported instead of silently becoming 0, spreadsheet formula-injection guard) and JSON backup / restore (Streamlit edition validates and sanitises restored files).
+
+### Accounts
+- Demo logins (password `Password123!`): 👨‍🏫 `teacher@apex.edu` · 🎓 `student@apex.edu` · 🏛️ `admin@apex.edu`.
+- Sign-up with a 6-digit e-mail OTP, forgot-password reset, "send a new code", per-account data isolation. **Out of the box nothing is emailed** (demo mode); see *Getting real verification emails* below.
+
+| | Web app | Streamlit edition |
+|---|---|---|
+| Storage | Browser `localStorage` | SQLite (`APEX_DB_PATH`) |
+| Password hashing | Salted PBKDF2-HMAC-SHA256, 100k rounds (older SHA-256 records upgrade on next sign-in) | Salted PBKDF2-HMAC-SHA256, 100k rounds |
+| Password policy | 8-128 characters with mixed case, a digit or a symbol | Same |
+| One-time codes | Crypto-random, purpose-bound, single use, 5 attempts, 30 s between sends | Same, plus 15-minute expiry, revocation of older codes and at most 6 per address per hour |
+| Login lockout | 5 wrong passwords → 5-minute lock | 5 wrong passwords → 5-minute lock |
+| Sessions | "Remember this device" = 30 days, otherwise this tab for 12 h; re-checked against the account on every load | "Keep me signed in" survives a refresh (token in the URL, stored hashed server-side; ends after 12 h idle / 7 days, on sign-out and on password reset) |
+| Not signed in | You are a **guest** (the sign-in dialog opens; closing it browses as a guest) | Sign-in required |
+| Who has an account | Messages may say (the data is in your own browser anyway) | Never revealed: same wording for unknown and known addresses on sign-in, reset and resend |
+| Look-alike addresses | Each address has its own workspace (`john.doe@` and `john_doe@` no longer share data) | Per-address rows |
+| Roles | Cosmetic (badge + default tab) | **Enforced**: students cannot open the gradebook or settings; only admins see Institution Settings; only `APEX_SUPERADMINS` accounts **that proved their mailbox with a code that really arrived by e-mail** see the e-mail gateway |
+| E-mail | Demo mode or **EmailJS** (the only provider a browser can call) | Demo mode, **SMTP**, Resend or EmailJS (sent from the server) |
+
+> ⚠️ The web app's authentication is a **demo**: everything lives in the visitor's own browser, so it is not a security boundary. Use the Streamlit edition for anything multi-user.
 
 ---
 
-## 🔐 Accounts & security — what this is and isn't
+## 🚀 Quick start
 
-This is a **static, client-side app**: there is no server. Accounts live in your browser's `localStorage`, so:
+### Web app
+```powershell
+start index.html        # or: npm start  ->  http://localhost:3000
+```
 
-- Passwords are never stored — only a **salted PBKDF2-HMAC-SHA256** hash (210,000 iterations via WebCrypto; 20,000 with the pure-JS fallback) plus a hashed recovery code. Comparison is constant-time and sign-in errors are generic ("Incorrect email or password.").
-- The sign-in screen is a **convenience login for a shared computer, not a security boundary.** Anyone who can open this browser profile's developer tools can read or delete the stored data (including students' marks, which are *not* encrypted). Do not rely on it to protect sensitive records — use your operating-system account / disk encryption for that.
-- Accounts do **not** sync between browsers or computers. Use **JSON backup** to move a gradebook, and **clearing site data deletes the accounts and gradebooks**.
-- If you lose both your password and your recovery code there is no way to recover the account (there is no server to ask). Back up your class JSON regularly.
-- The verification code proves a printed card matches the data that generated it only to someone who can re-enter that data; it is a tamper-*evident* stamp, not a digital signature.
+### Streamlit edition
+```powershell
+python -m venv .venv
+.venv\Scripts\activate            # source .venv/bin/activate on macOS/Linux
+pip install -r requirements.txt
+streamlit run streamlit_app.py    # or: npm run streamlit
+```
+Sign in with one of the demo accounts or create an account. With no e-mail provider configured the app is in **demo mode**: verification codes appear in an in-app *Delivery Center* instead of a real inbox.
+
+### CLI
+```powershell
+python grade_generator.py          # interactive
+python grade_generator.py --demo   # classroom cohort demo
+```
+
+### Tests
+```powershell
+npm test            # web app (18 suites) + CLI — no extra packages needed
+npm install         # once: installs jsdom for the DOM-level web test
+npm run test:ui     # the real index.html in a DOM: sign-up -> code screen -> paste -> verify, in demo / emailed / failed modes
+npm run test:app    # Streamlit edition: backend, real SMTP server, JS/Python parity, headless UI (needs requirements.txt)
+npm run test:all    # everything
+```
+`test_app_backend.py` runs the same students through `js/calculator.js` (via `node`) and the Python engine and fails if the scales, percentages, GPA, status or remarks ever drift apart.
+
+---
+
+## 📧 Getting real verification emails
+
+**Why you were not receiving codes:** a freshly started app has no email provider, so it runs in *demo mode*: no email is sent and the code is shown in the app instead. (Older builds also never sent anything for *account creation*, and claimed an email had been dispatched even when it had not.) Every screen now says plainly whether an email really went out, and shows the provider's own error if it did not.
+
+### Web app: EmailJS (free, about 5 minutes)
+1. Create an account at [emailjs.com](https://www.emailjs.com) → **Email Services → Add service** (Gmail, Outlook, ...). Copy the **Service ID**.
+2. **Email Templates → Create**. Set the template's **To Email** field to `{{to_email}}` and put `{{verification_code}}` in the body (`{{message}}` holds a ready-made sentence; `{{email}}`, `{{passcode}}`, `{{name}}` and `{{subject}}` are also provided). Copy the **Template ID**.
+3. **Account → General**: copy the **Public Key**.
+4. In the app open the 📨 inbox → **Gateway Settings**, choose *EmailJS*, paste the three values, press **Send a test email** and read the result, then **Save**.
+
+Serve the app with `npm start` (http://localhost:3000) or open the file directly; both work. Free EmailJS plans have a monthly send limit.
+
+### Streamlit edition: SMTP (works with a normal Gmail / Outlook account)
+Add these secrets (Streamlit Cloud: *App settings → Secrets*; locally `.streamlit/secrets.toml`):
+```toml
+SMTP_HOST = "smtp.gmail.com"
+SMTP_PORT = "587"                 # 465 + SMTP_SECURITY = "ssl" also works
+SMTP_USER = "you@gmail.com"
+SMTP_PASSWORD = "abcd efgh ijkl mnop"   # a Gmail *App Password*, not your normal password
+SMTP_FROM = "Apex Academy <you@gmail.com>"
+```
+Gmail needs 2-Step Verification on, then an App Password from <https://myaccount.google.com/apppasswords>. Outlook / Office 365: `smtp.office365.com`, 587. Yahoo: `smtp.mail.yahoo.com`, 465 + `ssl`.
+Set `APEX_SUPERADMINS=you@example.com` to get the **Email Gateway** page, which has a **Send test email** button. Resend works too, but only delivers to your own address until you verify a domain at resend.com/domains; EmailJS needs *Allow EmailJS API for non-browser applications* switched on in its security settings.
+
+---
+
+## ☁️ Deploying the Streamlit edition
+
+1. Push the repo, then create an app on [Streamlit Community Cloud](https://share.streamlit.io) with **main file** `streamlit_app.py`.
+2. Add secrets (see [.streamlit/secrets.example.toml](.streamlit/secrets.example.toml)); they are also exposed as environment variables.
+
+| Setting | Purpose |
+|---|---|
+| `APEX_REQUIRE_REAL_EMAIL=1` | **Set this on any public deployment.** Without a configured provider the demo inbox shows OTP codes on screen, which proves nothing about e-mail ownership (anyone could reset anyone's password). With the switch, sign-up and reset need a provider and codes are never displayed or stored. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_SECURITY` | Real e-mail through any SMTP server (recommended; see above). `SMTP_SECURITY` is `starttls`, `ssl` or `none`; unset = chosen from the port. Codes sent this way are not retained in the database. |
+| `RESEND_API_KEY`, `RESEND_FROM_EMAIL` | Real e-mail through [Resend](https://resend.com) (needs a verified sending domain to reach other people). |
+| `EMAILJS_SERVICE_ID`, `EMAILJS_TEMPLATE_ID`, `EMAILJS_PUBLIC_KEY` | Real e-mail through EmailJS. |
+| `APEX_DISABLE_DEMO_ACCOUNTS=1` | Remove the three demo logins (their password is public). |
+| `APEX_SUPERADMINS=you@example.com` | Comma-separated accounts allowed to edit the server-wide e-mail gateway page. They must also have verified their address with a code that was really e-mailed (so configure a provider first, via secrets), otherwise anyone could register that address in demo mode and take over. |
+| `APEX_DB_PATH` | SQLite file location. Streamlit Cloud's default (temp dir) is wiped on redeploy; point it at a persistent volume or use another host if data must survive. |
 
 ---
 
 ## 📁 Directory structure
 
 ```
-Student Grade Report Generator/
-├── index.html                  # The web app: sign-in, Studio, Gradebook, Report Card, Guide
-├── css/style.css               # Styles (3 card templates, dark mode, print, auth screens)
+├── index.html                  # Web app shell
+├── css/style.css               # Web app styles (3 templates, dark mode, print)
 ├── js/
-│   ├── sha256.js               # SHA-256 / HMAC / PBKDF2 (pure JS; used for verification codes & fallback hashing)
-│   ├── qrcode.js               # QR Code encoder (byte mode, versions 1–40, ECC L/M/Q/H) → SVG
-│   ├── calculator.js           # Grading scales, GPA, ranking, cohort analytics, remarks, verification code
-│   ├── validator.js            # Field validation, e-mail/password rules, CSV parser
-│   ├── storage.js              # Per-account persistence, data repair, JSON/CSV import-export
-│   ├── auth.js                 # AuthManager: accounts, sessions, lockout, recovery codes
-│   ├── auth-ui.js              # Sign-in / sign-up / forgot-password screens and account menu
-│   └── app.js                  # Application controller (studio, roster, report card, print, signatures)
-├── server.js                   # Tiny dependency-free static server for `npm start`
-├── scripts/run-python.js       # Finds python3 / python / py for the npm scripts
-├── grade_generator.py          # Python CLI companion (ASCII report cards, cohort summary)
-├── test_grade_calculator.js    # JavaScript tests (19 suites)
-├── test_grade_generator.py     # Python unit tests (24 tests)
-├── package.json                # npm scripts: start, test, cli, cli:demo
-├── LEARNING_GUIDE.md           # Educational walkthrough of the design
-└── README.md                   # This file
+│   ├── auth.js                 # Accounts, OTP (purpose-bound, single-use, attempt-limited)
+│   ├── emailService.js         # Demo mode / EmailJS dispatch with honest live|demo|failed results
+│   ├── calculator.js           # Grading scales, GPA, Challenge diagnostics, cohort analytics
+│   ├── validator.js            # Input validation + RFC-4180 CSV parser
+│   ├── storage.js              # Per-account sandboxes, tasks, CSV export
+│   ├── qrcode.js               # Deterministic QR-style verification stamp
+│   └── app.js                  # UI controller
+├── streamlit_app.py            # Streamlit UI (auth, studio, gradebook, report cards, tasks, settings)
+├── app_backend.py              # Streamlit engine: SQLite store, auth, e-mail, grading, CSV, HTML cards
+├── grade_generator.py          # CLI
+├── .streamlit/                 # Theme/config + secrets.example.toml
+├── test_grade_calculator.js    # Web app tests (18 suites)
+├── test_grade_generator.py     # CLI tests
+├── test_app_backend.py         # Engine tests incl. JS parity
+├── test_streamlit_app.py       # Headless Streamlit UI tests
+├── test_web_ui.js              # Web app UI test in a DOM (jsdom)
+├── fake_smtp.py                # In-process SMTP server used by the tests
+├── requirements.txt            # Streamlit edition dependencies
+└── LEARNING_GUIDE.md           # Educational walkthrough
 ```
 
-Requirements: a modern browser, Node.js 16+ (for `npm start` / tests), Python 3.8+ (only for the CLI and Python tests). No packages to install.
+## Known limitations
+- The QR-style stamp is decorative (see above); there is no verification server.
+- The Streamlit edition has no digital-signature pad; report cards carry printed signature lines.
+- Demo mode sends no e-mail at all and shows codes on screen; it is for evaluation only (see `APEX_REQUIRE_REAL_EMAIL`).
+- In the web app a browser cannot reach Resend, SendGrid etc. (they send no CORS headers); use EmailJS there, or the Streamlit edition for server-side providers.
+- The Streamlit sign-in token lives in the page URL (that is what lets a refresh keep you signed in). Do not share or paste the address bar of a signed-in tab; untick *Keep me signed in* on shared computers, and use **Sign out**, which revokes the token.
+- Both apps lock an account for 5 minutes after 5 wrong passwords, so someone who knows your address can briefly lock you out (the price of stopping guessing).
+- Attendance defaults in the web app's report cards to 95/100 when none was entered; the Streamlit edition shows "N/A" instead of inventing one.

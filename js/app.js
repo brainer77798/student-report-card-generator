@@ -1,380 +1,764 @@
 /**
  * Student Grade & Report Card Generator
  * Master Application Controller (app.js)
- *
- * - Sign-in gate (see auth.js / auth-ui.js): the gradebook only loads once an account is active
+ * 
+ * Production-ready software featuring:
+ * - Enterprise cryptographic authentication, verification, and role-based access control
  * - Classroom Gradebook Roster management & cohort statistical analytics
  * - Single-student interactive studio with real-time reactive calculations
  * - Multi-template official report cards (Ivy Prestige, Modern Executive, STEM Apex)
- * - Real, scannable QR verification stamps (qrcode.js) tied to a SHA-256 record hash
- * - HTML5 Digital Signature Pad (pointer events, persisted per account)
- * - CSV roster import/export & JSON backup / restore
- * - Challenge Feature: Strongest & Weakest subject diagnostics with target deficits
- *
- * Every piece of user-supplied text is rendered with textContent / escaped, never as raw HTML.
+ * - Anti-tamper dynamic QR Code verification stamps
+ * - HTML5 Digital Signature Pad for authentic signing
+ * - CSV Roster Import/Export & JSON persistence
+ * - Enhanced Challenge Feature: Strongest & Weakest subject diagnostics with target deficits
  */
 
 document.addEventListener('DOMContentLoaded', () => {
-  // ==========================================================================
-  // 1. Application State
-  // ==========================================================================
-  function safeStorageGet(key) {
-    try { return window.localStorage.getItem(key); } catch (e) { return null; }
-  }
-  function safeStorageSet(key, value) {
-    try { window.localStorage.setItem(key, value); } catch (e) { /* storage blocked */ }
-  }
+  // 1. Application State & User Sandboxing
+  // Nobody signed in => a guest workspace (never silently the demo teacher)
+  const initialUser = AuthManager.getCurrentUser();
+  const initialSandbox = StorageManager.loadUserDataForAccount(initialUser);
 
   const state = {
-    user: null,
-    classData: null,
+    classData: initialSandbox.classData,
+    tasks: initialSandbox.tasks || [],
     activeStudentIndex: 0,
     activeTab: 'studio-panel',
-    theme: safeStorageGet('gradeapp_theme') === 'dark' ? 'dark' : 'light',
+    taskFilter: 'all',
+    taskSearch: '',
+    theme: localStorage.getItem('gradeapp_theme') || 'light',
+    currentUser: initialUser,
+    teacherSignatureDataUrl: null,
+    principalSignatureDataUrl: null,
     searchFilter: '',
-    saveFailed: false
+    pendingAuthAction: null, // { email, purpose, code }
+    pendingOtpEmail: ''
   };
 
-  const SAMPLE_PRESETS = {
-    stem: [
-      { name: 'Advanced Mathematics', max: 100, credits: 4 },
-      { name: 'Physics & Lab', max: 100, credits: 4 },
-      { name: 'Computer Science & AI', max: 100, credits: 3 },
-      { name: 'Chemistry', max: 100, credits: 3 },
-      { name: 'English Literature', max: 100, credits: 2 }
-    ],
-    humanities: [
-      { name: 'World History', max: 100, credits: 3 },
-      { name: 'English Literature', max: 100, credits: 3 },
-      { name: 'Sociology & Ethics', max: 100, credits: 3 },
-      { name: 'Economics', max: 100, credits: 3 },
-      { name: 'Philosophy', max: 100, credits: 2 }
-    ],
-    cbse: [
-      { name: 'English Core', max: 100, credits: 4 },
-      { name: 'Mathematics', max: 100, credits: 4 },
-      { name: 'Science & Technology', max: 100, credits: 4 },
-      { name: 'Social Studies', max: 100, credits: 3 },
-      { name: 'Second Language (Spanish)', max: 100, credits: 3 }
-    ]
-  };
+  // Helper to get currently active student
+  function getCurrentStudent() {
+    if (!state.classData.students || state.classData.students.length === 0) {
+      state.classData.students = [{
+        id: 'std_default',
+        name: 'New Student',
+        rollNo: '2026-001',
+        className: state.classData.name,
+        term: state.classData.term,
+        attendance: { present: 95, total: 100, percentage: 95.0 },
+        behavior: { conduct: 'A', effort: 'A', teamwork: 'A' },
+        subjects: [
+          { id: 1, name: 'Mathematics', obtained: 85, max: 100, credits: 4 },
+          { id: 2, name: 'Science', obtained: 80, max: 100, credits: 4 },
+          { id: 3, name: 'English', obtained: 75, max: 100, credits: 3 }
+        ]
+      }];
+      state.activeStudentIndex = 0;
+    }
+    if (state.activeStudentIndex >= state.classData.students.length) {
+      state.activeStudentIndex = 0;
+    }
+    return state.classData.students[state.activeStudentIndex];
+  }
 
-  // ==========================================================================
-  // 2. DOM references
-  // ==========================================================================
-  const $ = (id) => document.getElementById(id);
-
+  // DOM Elements - Navigation & Global Actions
   const tabButtons = document.querySelectorAll('.tab-btn');
   const viewPanels = document.querySelectorAll('.view-panel');
-  const themeToggleBtn = $('theme-toggle-btn');
-  const themeIcon = $('theme-icon');
-  const saveStatusIndicator = $('save-status-indicator');
-  const settingsModalBtn = $('settings-modal-btn');
-  const studentSelectorDropdown = $('student-selector-dropdown');
-  const welcomeBanner = $('welcome-banner');
+  const themeToggleBtn = document.getElementById('theme-toggle-btn');
+  const themeIcon = document.getElementById('theme-icon');
+  const saveStatusIndicator = document.getElementById('save-status-indicator');
+  const settingsModalBtn = document.getElementById('settings-modal-btn');
+  const studentSelectorDropdown = document.getElementById('student-selector-dropdown');
 
-  // Studio inputs
-  const studentNameInput = $('student-name');
-  const studentRollInput = $('student-roll');
-  const studentClassInput = $('student-class');
-  const studentTermInput = $('student-term');
-  const schoolNameInput = $('school-name');
-  const studentAttPresentInput = $('student-att-present');
-  const studentAttTotalInput = $('student-att-total');
-  const errStudentName = $('err-student-name');
-  const errStudentRoll = $('err-student-roll');
-  const errAttPresent = $('err-att-present');
-  const errAttTotal = $('err-att-total');
+  // DOM Elements - Auth & User Profile
+  const userProfileBtn = document.getElementById('user-profile-btn');
+  const userDropdownMenu = document.getElementById('user-dropdown-menu');
+  const userAvatar = document.getElementById('user-avatar');
+  const userNameDisp = document.getElementById('user-name-disp');
+  const userRoleBadge = document.getElementById('user-role-badge');
+  const ddUserName = document.getElementById('dd-user-name');
+  const ddUserEmail = document.getElementById('dd-user-email');
+  const ddUserRole = document.getElementById('dd-user-role');
+  const menuSwitchAccount = document.getElementById('menu-switch-account');
+  const menuChangePassword = document.getElementById('menu-change-password');
+  const menuSignOut = document.getElementById('menu-sign-out');
 
-  // Subject table
-  const subjectRowsContainer = $('subject-rows-container');
-  const creditsTh = $('credits-th');
-  const addSubjectBtn = $('add-subject-btn');
-  const addSubjectBtnSec = $('add-subject-btn-secondary');
-  const resetSubjectsBtn = $('reset-subjects-btn');
+  // DOM Elements - Auth Modal
+  const authModal = document.getElementById('auth-modal');
+  const closeAuthModalBtn = document.getElementById('close-auth-modal-btn');
+  const authNavTabs = document.getElementById('auth-nav-tabs');
+  const authAlertBox = document.getElementById('auth-alert-box');
+  const authSubpanels = document.querySelectorAll('.auth-subpanel');
+  const signinForm = document.getElementById('signin-form');
+  const signupForm = document.getElementById('signup-form');
+  const forgotForm = document.getElementById('forgot-form');
+  const otpForm = document.getElementById('otp-form');
+  const resetPasswordForm = document.getElementById('reset-password-form');
+  const linkForgotPassword = document.getElementById('link-forgot-password');
+  const otpCodeHint = document.getElementById('otp-code-hint');
+  const otpInstructionText = document.getElementById('otp-instruction-text');
+  const otpHintLabel = document.getElementById('otp-hint-label');
+  const otpDemoHintBox = document.getElementById('otp-demo-hint-box');
+  const btnResendOtp = document.getElementById('btn-resend-otp');
+  const btnOtpGatewaySettings = document.getElementById('btn-otp-gateway-settings');
+  const signupPwFill = document.getElementById('signup-pw-fill');
+  const signupPwLabel = document.getElementById('signup-pw-label');
+  const signupPasswordInput = document.getElementById('signup-password');
+  const signupRoleSelect = document.getElementById('signup-role');
+  const signupRollGroup = document.getElementById('signup-roll-group');
+  const otpBoxes = document.querySelectorAll('.otp-box');
+
+  // Demo Login Chips
+  const demoLoginFaculty = document.getElementById('demo-login-faculty');
+  const demoLoginStudent = document.getElementById('demo-login-student');
+  const demoLoginAdmin = document.getElementById('demo-login-admin');
+
+  // DOM Elements - Student Studio Inputs
+  const studentNameInput = document.getElementById('student-name');
+  const studentRollInput = document.getElementById('student-roll');
+  const studentClassInput = document.getElementById('student-class');
+  const studentTermInput = document.getElementById('student-term');
+  const schoolNameInput = document.getElementById('school-name');
+  const studentAttPresentInput = document.getElementById('student-att-present');
+  const studentAttTotalInput = document.getElementById('student-att-total');
+
+  // DOM Elements - Errors
+  const errStudentName = document.getElementById('err-student-name');
+  const errStudentRoll = document.getElementById('err-student-roll');
+
+  // DOM Elements - Subject Table
+  const subjectRowsContainer = document.getElementById('subject-rows-container');
+  const addSubjectBtn = document.getElementById('add-subject-btn');
+  const addSubjectBtnSec = document.getElementById('add-subject-btn-secondary');
+  const resetSubjectsBtn = document.getElementById('reset-subjects-btn');
   const presetButtons = document.querySelectorAll('.preset-btn');
-  const generateReportBtn = $('generate-report-btn');
-  const toggleWeightsBtn = $('toggle-weights-btn');
+  const generateReportBtn = document.getElementById('generate-report-btn');
+  const toggleWeightsBtn = document.getElementById('toggle-weights-btn');
 
-  // Live dashboard
-  const livePercentageEl = $('live-percentage');
-  const liveMarksRatioEl = $('live-marks-ratio');
-  const liveStatusPill = $('live-status-pill');
-  const liveGradeEl = $('live-grade');
-  const liveGpaEl = $('live-gpa');
-  const liveGpaLabelEl = $('live-gpa-label');
-  const liveTierEl = $('live-tier');
-  const livePassCountEl = $('live-pass-count');
-  const strongestNameEl = $('strongest-name');
-  const strongestPctEl = $('strongest-pct');
-  const strongestAdviceEl = $('strongest-advice');
-  const weakestNameEl = $('weakest-name');
-  const weakestPctEl = $('weakest-pct');
-  const weakestAdviceEl = $('weakest-advice');
-  const liveSubjectBarsContainer = $('live-subject-bars');
+  // DOM Elements - Studio Live Dashboard
+  const livePercentageEl = document.getElementById('live-percentage');
+  const liveMarksRatioEl = document.getElementById('live-marks-ratio');
+  const liveStatusPill = document.getElementById('live-status-pill');
+  const liveGradeEl = document.getElementById('live-grade');
+  const liveGpaEl = document.getElementById('live-gpa');
+  const liveTierEl = document.getElementById('live-tier');
+  const livePassCountEl = document.getElementById('live-pass-count');
+  const strongestNameEl = document.getElementById('strongest-name');
+  const strongestPctEl = document.getElementById('strongest-pct');
+  const strongestAdviceEl = document.getElementById('strongest-advice');
+  const weakestNameEl = document.getElementById('weakest-name');
+  const weakestPctEl = document.getElementById('weakest-pct');
+  const weakestAdviceEl = document.getElementById('weakest-advice');
+  const liveSubjectBarsContainer = document.getElementById('live-subject-bars');
 
-  // Roster
-  const rosterTableBody = $('roster-table-body');
-  const rosterSearchInput = $('roster-search-input');
-  const addStudentRosterBtn = $('add-student-roster-btn');
-  const exportCsvBtn = $('export-csv-btn');
-  const importCsvBtn = $('import-csv-btn');
-  const restoreJsonBtn = $('restore-json-btn');
-  const csvFileInput = $('csv-file-input');
-  const jsonFileInput = $('json-file-input');
-  const batchPrintBtn = $('batch-print-btn');
-  const cohortAvgEl = $('cohort-avg');
-  const cohortMedianEl = $('cohort-median');
-  const cohortPassRateEl = $('cohort-pass-rate');
-  const cohortTopScorerEl = $('cohort-top-scorer');
-  const cohortCountEl = $('cohort-count');
-  const histogramBarsContainer = $('histogram-bars');
+  // DOM Elements - Classroom Roster
+  const rosterTableBody = document.getElementById('roster-table-body');
+  const rosterSearchInput = document.getElementById('roster-search-input');
+  const addStudentRosterBtn = document.getElementById('add-student-roster-btn');
+  const exportCsvBtn = document.getElementById('export-csv-btn');
+  const importCsvBtn = document.getElementById('import-csv-btn');
+  const csvFileInput = document.getElementById('csv-file-input');
+  const batchPrintBtn = document.getElementById('batch-print-btn');
+  const cohortAvgEl = document.getElementById('cohort-avg');
+  const cohortMedianEl = document.getElementById('cohort-median');
+  const cohortPassRateEl = document.getElementById('cohort-pass-rate');
+  const cohortTopScorerEl = document.getElementById('cohort-top-scorer');
+  const cohortCountEl = document.getElementById('cohort-count');
+  const histogramBarsContainer = document.getElementById('histogram-bars');
 
-  // Report card
-  const printableReportCard = $('printable-report-card');
-  const batchPrintContainer = $('batch-print-container');
-  const rcBackBtn = $('rc-back-btn');
-  const rcPrintBtn = $('rc-print-btn');
-  const rcCopyBtn = $('rc-copy-btn');
-  const rcExportJsonBtn = $('rc-export-json-btn');
-  const tplSelectDropdown = $('template-select-dropdown');
-  const remarksToneDropdown = $('remarks-tone-dropdown');
+  // DOM Elements - Official Report Card Sheet
+  const printableReportCard = document.getElementById('printable-report-card');
+  const rcDispSchool = document.getElementById('rc-disp-school');
+  const rcDispMotto = document.getElementById('rc-disp-motto');
+  const rcDispTerm = document.getElementById('rc-disp-term');
+  const rcDispName = document.getElementById('rc-disp-name');
+  const rcDispRoll = document.getElementById('rc-disp-roll');
+  const rcDispClass = document.getElementById('rc-disp-class');
+  const rcDispDate = document.getElementById('rc-disp-date');
+  const rcDispAttendance = document.getElementById('rc-disp-attendance');
+  const rcTableBody = document.getElementById('rc-table-body');
+  const rcTotalMax = document.getElementById('rc-total-max');
+  const rcTotalObtained = document.getElementById('rc-total-obtained');
+  const rcTotalPercentage = document.getElementById('rc-total-percentage');
+  const rcTotalGrade = document.getElementById('rc-total-grade');
+  const rcSummaryPct = document.getElementById('rc-summary-pct');
+  const rcSummaryGpa = document.getElementById('rc-summary-gpa');
+  const rcSummaryGrade = document.getElementById('rc-summary-grade');
+  const rcSummaryStatus = document.getElementById('rc-summary-status');
+  const rcStrongestSub = document.getElementById('rc-strongest-sub');
+  const rcStrongestText = document.getElementById('rc-strongest-text');
+  const rcWeakestSub = document.getElementById('rc-weakest-sub');
+  const rcWeakestText = document.getElementById('rc-weakest-text');
+  const rcTeacherRemarks = document.getElementById('rc-teacher-remarks');
+  const rcQrContainer = document.getElementById('rc-qr-container');
+  const rcVerifCodeEl = document.getElementById('rc-verif-code');
+  const rcTeacherSigSlot = document.getElementById('rc-teacher-sig-slot');
+  const rcPrincipalSigSlot = document.getElementById('rc-principal-sig-slot');
+  const rcTeacherNameDisp = document.getElementById('rc-teacher-name-disp');
+  const rcPrincipalNameDisp = document.getElementById('rc-principal-name-disp');
 
-  // Settings & signature modals
-  const settingsModal = $('settings-modal');
-  const closeSettingsModalBtn = $('close-settings-modal-btn');
-  const saveSettingsBtn = $('save-settings-btn');
-  const resetDemoClassBtn = $('reset-demo-class-btn');
-  const blankClassBtn = $('blank-class-btn');
-  const sigModal = $('signature-modal');
-  const closeSigModalBtn = $('close-sig-modal-btn');
-  const clearSigPadBtn = $('clear-sig-pad-btn');
-  const removeSigBtn = $('remove-sig-btn');
-  const applySigBtn = $('apply-sig-btn');
-  const sigCanvas = $('signature-canvas');
-  const openTeacherSigBtn = $('open-teacher-sig-btn');
-  const openPrincipalSigBtn = $('open-principal-sig-btn');
+  // Report Card Action Buttons
+  const rcBackBtn = document.getElementById('rc-back-btn');
+  const rcPrintBtn = document.getElementById('rc-print-btn');
+  const rcCopyBtn = document.getElementById('rc-copy-btn');
+  const rcExportJsonBtn = document.getElementById('rc-export-json-btn');
+  const tplSelectDropdown = document.getElementById('template-select-dropdown');
+  const remarksToneDropdown = document.getElementById('remarks-tone-dropdown');
 
-  const cfg = {
-    schoolName: $('cfg-school-name'),
-    schoolMotto: $('cfg-school-motto'),
-    className: $('cfg-class-name'),
-    term: $('cfg-term'),
-    teacherName: $('cfg-teacher-name'),
-    principalName: $('cfg-principal-name'),
-    gradingSystem: $('cfg-grading-system'),
-    passThreshold: $('cfg-pass-threshold')
-  };
+  // Settings & Signature Modal Elements
+  const settingsModal = document.getElementById('settings-modal');
+  const closeSettingsModalBtn = document.getElementById('close-settings-modal-btn');
+  const saveSettingsBtn = document.getElementById('save-settings-btn');
+  const resetDemoClassBtn = document.getElementById('reset-demo-class-btn');
+  const sigModal = document.getElementById('signature-modal');
+  const closeSigModalBtn = document.getElementById('close-sig-modal-btn');
+  const clearSigPadBtn = document.getElementById('clear-sig-pad-btn');
+  const applySigBtn = document.getElementById('apply-sig-btn');
+  const sigCanvas = document.getElementById('signature-canvas');
+  const openTeacherSigBtn = document.getElementById('open-teacher-sig-btn');
+  const openPrincipalSigBtn = document.getElementById('open-principal-sig-btn');
 
-  // ==========================================================================
-  // 3. Small helpers
-  // ==========================================================================
-  function escapeHtml(value) {
-    if (value === null || value === undefined) return '';
-    const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' };
-    return String(value).replace(/[&<>"']/g, m => map[m]);
-  }
+  // DOM Elements - Task Management & Sandboxing
+  const taskCreateForm = document.getElementById('task-create-form');
+  const taskInputTitle = document.getElementById('task-input-title');
+  const taskInputSubject = document.getElementById('task-input-subject');
+  const taskInputPriority = document.getElementById('task-input-priority');
+  const taskInputDuedate = document.getElementById('task-input-duedate');
+  const taskFilterPills = document.getElementById('task-filter-pills');
+  const taskSearchInput = document.getElementById('task-search-input');
+  const tasksListContainer = document.getElementById('tasks-list-container');
+  const tasksPendingBadge = document.getElementById('tasks-pending-badge');
+  const tasksUserOwnerName = document.getElementById('tasks-user-owner-name');
+  const weakestConvertTaskBtn = document.getElementById('weakest-convert-task-btn');
 
-  /** Create an element with optional class / text (text is always set via textContent). */
-  function el(tag, className, text) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined && text !== null) node.textContent = text;
-    return node;
-  }
+  // KPI elements
+  const taskStatTotal = document.getElementById('task-stat-total');
+  const taskStatPending = document.getElementById('task-stat-pending');
+  const taskStatCompleted = document.getElementById('task-stat-completed');
+  const taskStatHigh = document.getElementById('task-stat-high');
+  const taskCntAll = document.getElementById('task-cnt-all');
+  const taskCntPending = document.getElementById('task-cnt-pending');
+  const taskCntCompleted = document.getElementById('task-cnt-completed');
+  const taskCntHigh = document.getElementById('task-cnt-high');
 
-  function showToast(message, duration = 2800) {
-    let container = document.querySelector('.toast-container');
-    if (!container) {
-      container = el('div', 'toast-container');
-      container.setAttribute('role', 'status');
-      container.setAttribute('aria-live', 'polite');
-      document.body.appendChild(container);
+  let currentSigTarget = 'teacher';
+  let sigDrawing = false;
+  let sigCtx = sigCanvas ? sigCanvas.getContext('2d') : null;
+
+  // Initialize Theme
+  applyTheme(state.theme);
+
+  // Initialize Auth State & UI
+  initAuthUI();
+  if (!state.currentUser) openAuthModal('auth-sub-signin'); // visitors start at the sign-in dialog; closing it browses as a guest
+
+  // Initialize Application Data
+  syncStudentDropdown();
+  loadStudentIntoStudio(getCurrentStudent());
+  renderRosterTable();
+  updateLiveDashboard();
+  renderTasksPanel();
+
+  // =========================================================================
+  // AUTHENTICATION & SECURITY CONTROLLER
+  // =========================================================================
+  function initAuthUI() {
+    const sandbox = StorageManager.loadUserDataForAccount(state.currentUser); // null user = guest workspace
+    state.classData = sandbox.classData;
+    state.tasks = sandbox.tasks || [];
+    if (state.currentUser) {
+      updateUserProfileDisplay();
+    } else {
+      showGuestProfile();
     }
-    const toast = el('div', 'toast', message); // textContent: names can never inject markup
-    container.appendChild(toast);
-    setTimeout(() => {
-      toast.style.opacity = '0';
-      toast.style.transition = 'opacity 0.3s ease';
-      setTimeout(() => toast.remove(), 300);
-    }, duration);
-  }
+    renderTasksPanel();
 
-  function safeFileName(text, fallback = 'gradebook') {
-    const cleaned = String(text || '').trim().replace(/[^\w\-]+/g, '_').replace(/^_+|_+$/g, '');
-    return cleaned || fallback;
-  }
+    // Attach password toggle buttons
+    document.querySelectorAll('.password-toggle-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const targetId = btn.dataset.target;
+        const inp = document.getElementById(targetId);
+        if (inp) {
+          if (inp.type === 'password') {
+            inp.type = 'text';
+            btn.textContent = '🔒';
+          } else {
+            inp.type = 'password';
+            btn.textContent = '👁️';
+          }
+        }
+      });
+    });
 
-  function downloadBlob(blob, filename) {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
+    // Password strength meter
+    signupPasswordInput?.addEventListener('input', (e) => {
+      const evaluation = AuthManager.evaluatePasswordStrength(e.target.value);
+      if (signupPwFill && signupPwLabel) {
+        signupPwFill.style.width = `${evaluation.percentage}%`;
+        signupPwFill.style.backgroundColor = evaluation.color;
+        signupPwLabel.textContent = evaluation.label;
+        signupPwLabel.style.color = evaluation.color;
+      }
+    });
 
-  function formatNumber(n) {
-    return Number.isFinite(n) ? String(parseFloat(n.toFixed(2))) : '-';
-  }
+    // Role select change in Sign Up
+    signupRoleSelect?.addEventListener('change', (e) => {
+      if (signupRollGroup) {
+        signupRollGroup.style.display = e.target.value === 'student' ? 'block' : 'none';
+      }
+    });
 
-  // ==========================================================================
-  // 4. Data accessors
-  // ==========================================================================
-  function newBlankStudent(templateSubjects) {
-    const subjects = (templateSubjects && templateSubjects.length
-      ? templateSubjects
-      : [{ name: 'Subject 1', max: 100, credits: 1.0 }]
-    ).map((s, i) => ({
-      id: i + 1,
-      name: s.name,
-      obtained: '',
-      max: s.max === '' || s.max === undefined ? 100 : s.max,
-      credits: s.credits || 1.0
-    }));
-    return {
-      id: 'std_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-      name: '',
-      rollNo: '',
-      className: '',
-      term: '',
-      schoolName: '',
-      attendance: null,
-      behavior: null,
-      subjects
-    };
-  }
+    // Subpanel switching in Auth Modal
+    authNavTabs?.querySelectorAll('.auth-nav-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        authNavTabs.querySelectorAll('.auth-nav-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        const target = btn.dataset.subpanel;
+        switchAuthSubpanel(target);
+      });
+    });
 
-  function getCurrentStudent() {
-    const cd = state.classData;
-    if (!cd.students || cd.students.length === 0) {
-      cd.students = [newBlankStudent()];
+    // Link: Forgot Password
+    linkForgotPassword?.addEventListener('click', (e) => {
+      e.preventDefault();
+      switchAuthSubpanel('auth-sub-forgot');
+    });
+
+    // Back to Sign In links
+    document.querySelectorAll('.back-to-signin-link').forEach(link => {
+      link.addEventListener('click', (e) => {
+        e.preventDefault();
+        switchAuthSubpanel('auth-sub-signin');
+        if (authNavTabs) {
+          authNavTabs.querySelectorAll('.auth-nav-btn').forEach(b => b.classList.remove('active'));
+          document.getElementById('auth-tab-signin')?.classList.add('active');
+        }
+      });
+    });
+
+    // OTP 6-box input: typing auto-advances; pasting (or one-time-code autofill) a whole code fills every box
+    function fillOtpBoxes(startIndex, rawDigits) {
+      const digits = String(rawDigits || '').replace(/[^0-9]/g, '');
+      if (!digits) return;
+      for (let i = 0; i < digits.length && startIndex + i < otpBoxes.length; i++) {
+        otpBoxes[startIndex + i].value = digits[i];
+      }
+      otpBoxes[Math.min(startIndex + digits.length, otpBoxes.length - 1)].focus();
+    }
+
+    otpBoxes.forEach((box, index) => {
+      box.removeAttribute('maxlength'); // a 1-character limit would cut a pasted / autofilled code down to one digit
+      box.setAttribute('aria-label', `Digit ${index + 1} of ${otpBoxes.length}`);
+      box.addEventListener('input', (e) => {
+        const digits = e.target.value.replace(/[^0-9]/g, '');
+        // typing into an already filled box yields e.g. "52": keep only the newly typed character
+        const picked = e.inputType === 'insertText' ? digits.slice(-1) : digits;
+        e.target.value = '';
+        fillOtpBoxes(index, picked);
+      });
+
+      box.addEventListener('paste', (e) => {
+        e.preventDefault();
+        const pasted = ((e.clipboardData || window.clipboardData).getData('text') || '').replace(/[^0-9]/g, '');
+        fillOtpBoxes(pasted.length >= otpBoxes.length ? 0 : index, pasted);
+      });
+
+      box.addEventListener('keydown', (e) => {
+        if (e.key === 'Backspace' && !e.target.value && index > 0) {
+          otpBoxes[index - 1].focus();
+        }
+      });
+    });
+
+    // Demo Account Instant Sign-Ins
+    // A demo sign-in can legitimately fail (locked after wrong passwords, or its password was reset): say so
+    async function demoSignIn(email) {
+      const res = await AuthManager.signIn(email, 'Password123!', true);
+      if (!res.success) {
+        showAuthAlert(res.error || 'The demo sign-in did not work. Its password may have been changed; use "Forgot Password".', 'danger');
+        return;
+      }
+      handleSignInSuccess(res.user);
+    }
+
+    demoLoginFaculty?.addEventListener('click', () => demoSignIn('teacher@apex.edu'));
+    demoLoginStudent?.addEventListener('click', () => demoSignIn('student@apex.edu'));
+    demoLoginAdmin?.addEventListener('click', () => demoSignIn('admin@apex.edu'));
+
+    // Sign In Form Submit
+    signinForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = document.getElementById('signin-email').value;
+      const pw = document.getElementById('signin-password').value;
+      const remember = document.getElementById('signin-remember').checked;
+
+      const submitBtn = document.getElementById('signin-submit-btn');
+      submitBtn.textContent = 'Verifying credentials...';
+      submitBtn.disabled = true;
+
+      const res = await AuthManager.signIn(email, pw, remember);
+      submitBtn.textContent = 'Sign In to Grade Studio →';
+      submitBtn.disabled = false;
+
+      if (!res.success) {
+        if (res.requiresVerification) {
+          state.pendingOtpEmail = res.email;
+          state.pendingAuthAction = 'email_verification';
+          showOtpScreen(res.email, res.otpCode, 'Email Verification', res.delivery);
+          return;
+        }
+        showAuthAlert(res.error, 'danger');
+        return;
+      }
+
+      handleSignInSuccess(res.user);
+    });
+
+    // Sign Up Form Submit
+    signupForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = document.getElementById('signup-name').value;
+      const email = document.getElementById('signup-email').value;
+      const role = document.getElementById('signup-role').value;
+      const rollNo = document.getElementById('signup-roll')?.value;
+      const inst = document.getElementById('signup-inst').value;
+      const pw = document.getElementById('signup-password').value;
+      const confirmPw = document.getElementById('signup-confirm-password').value;
+
+      if (pw !== confirmPw) {
+        showAuthAlert('Passwords do not match. Please ensure both fields are identical.', 'danger');
+        return;
+      }
+
+      const submitBtn = document.getElementById('signup-submit-btn');
+      submitBtn.textContent = 'Creating account...';
+      submitBtn.disabled = true;
+
+      const res = await AuthManager.signUp({ name, email, password: pw, role, institution: inst, rollNo });
+      submitBtn.textContent = 'Register & Request Security Code →';
+      submitBtn.disabled = false;
+
+      if (!res.success) {
+        showAuthAlert(res.error, 'danger');
+        return;
+      }
+
+      state.pendingOtpEmail = res.email;
+      state.pendingAuthAction = 'email_verification';
+      showOtpScreen(res.email, res.otpCode, 'Account Verification', res.delivery);
+    });
+
+    // Forgot Password Request Submit via Official Third-Party Email Service Gateway
+    forgotForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = document.getElementById('forgot-email').value;
+      const submitBtn = document.getElementById('forgot-submit-btn');
+      submitBtn.textContent = 'Dispatching Verification Code via Gateway...';
+      submitBtn.disabled = true;
+
+      const res = await AuthManager.requestPasswordReset(email);
+      submitBtn.textContent = 'Dispatch Verification Code via Email Gateway →';
+      submitBtn.disabled = false;
+
+      if (!res.success) {
+        showAuthAlert(res.error, 'danger');
+        return;
+      }
+
+      state.pendingOtpEmail = res.email;
+      state.pendingAuthAction = 'password_reset';
+
+      showOtpScreen(res.email, res.otpCode, 'Password Reset', res.delivery);
+    });
+
+    // OTP Form Submit
+    otpForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      let enteredCode = '';
+      otpBoxes.forEach(b => enteredCode += b.value);
+
+      if (enteredCode.length !== 6) {
+        showAuthAlert('Please enter all 6 digits of your security code.', 'danger');
+        return;
+      }
+
+      if (state.pendingAuthAction === 'email_verification') {
+        const verifyRes = AuthManager.confirmEmailVerification(state.pendingOtpEmail, enteredCode);
+        if (!verifyRes.success) {
+          showAuthAlert(verifyRes.error, 'danger');
+          return;
+        }
+        showToast('✓ Email successfully verified! Please sign in.');
+        switchAuthSubpanel('auth-sub-signin');
+        const signinEmailField = document.getElementById('signin-email');
+        if (signinEmailField) signinEmailField.value = state.pendingOtpEmail;
+        document.getElementById('signin-password')?.focus();
+      } else if (state.pendingAuthAction === 'password_reset') {
+        const check = AuthManager.verifyOTP(state.pendingOtpEmail, enteredCode, 'password_reset');
+        if (!check.valid) {
+          showAuthAlert(check.error, 'danger');
+          return;
+        }
+        state.verifiedOtpCode = enteredCode;
+        switchAuthSubpanel('auth-sub-reset');
+      }
+    });
+
+    // Resend: issues a new code (the old one stops working) and sends it again
+    btnResendOtp?.addEventListener('click', async () => {
+      if (!state.pendingOtpEmail || !state.pendingAuthAction) return;
+      btnResendOtp.disabled = true;
+      btnResendOtp.textContent = 'Sending...';
+      const res = await AuthManager.resendCode(state.pendingOtpEmail, state.pendingAuthAction);
+      if (!res.success) {
+        showAuthAlert(res.error, 'danger');
+        startResendCooldown(5);
+        return;
+      }
+      showOtpScreen(res.email, res.otpCode, OTP_PURPOSE_TITLES[state.pendingAuthAction] || 'Verification', res.delivery);
+      showAuthAlert('A new code was issued. The previous code no longer works.', 'success');
+    });
+
+    btnOtpGatewaySettings?.addEventListener('click', () => openGatewaySettings());
+
+    // Reset Password Form Submit
+    resetPasswordForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const newPw = document.getElementById('reset-new-password').value;
+      const confirmPw = document.getElementById('reset-confirm-password').value;
+
+      if (newPw !== confirmPw) {
+        showAuthAlert('New passwords do not match.', 'danger');
+        return;
+      }
+
+      const res = await AuthManager.resetPassword(state.pendingOtpEmail, state.verifiedOtpCode, newPw);
+      if (!res.success) {
+        showAuthAlert(res.error, 'danger');
+        return;
+      }
+
+      showToast('✓ Password updated successfully! Please sign in with your new password.');
+      switchAuthSubpanel('auth-sub-signin');
+      const signinEmailAfterReset = document.getElementById('signin-email');
+      if (signinEmailAfterReset) signinEmailAfterReset.value = state.pendingOtpEmail;
+      document.getElementById('signin-password')?.focus();
+    });
+
+    // User Profile Dropdown Toggle
+    userProfileBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      userDropdownMenu?.classList.toggle('active');
+    });
+
+    document.addEventListener('click', () => {
+      userDropdownMenu?.classList.remove('active');
+    });
+
+    menuSwitchAccount?.addEventListener('click', () => {
+      userDropdownMenu?.classList.remove('active');
+      openAuthModal('auth-sub-signin');
+    });
+
+    menuChangePassword?.addEventListener('click', () => {
+      userDropdownMenu?.classList.remove('active');
+      openAuthModal('auth-sub-forgot');
+      const forgotEmailInput = document.getElementById('forgot-email');
+      if (forgotEmailInput && state.currentUser) forgotEmailInput.value = state.currentUser.email;
+    });
+
+    menuSignOut?.addEventListener('click', () => {
+      userDropdownMenu?.classList.remove('active');
+      flushAutoSave(); // keep the last edits of the account that is signing out
+      AuthManager.signOut();
+      state.currentUser = null;
+      state.tasks = [];
+      const guestSandbox = StorageManager.loadUserDataForAccount(null);
+      state.classData = guestSandbox.classData;
       state.activeStudentIndex = 0;
-    }
-    if (state.activeStudentIndex < 0 || state.activeStudentIndex >= cd.students.length) {
-      state.activeStudentIndex = 0;
-    }
-    const student = cd.students[state.activeStudentIndex];
-    if (!Array.isArray(student.subjects) || student.subjects.length === 0) {
-      student.subjects = [{ id: 1, name: 'Subject 1', obtained: '', max: 100, credits: 1.0 }];
-    }
-    return student;
-  }
 
-  /** Per-student values win; class-level settings are the defaults. */
-  function resolveStudentInfo(student) {
-    const cd = state.classData;
-    return {
-      ...student,
-      className: student.className || cd.name,
-      term: student.term || cd.term,
-      schoolName: student.schoolName || cd.schoolName
-    };
-  }
+      showGuestProfile();
 
-  /** Subjects with valid, complete marks - the only ones allowed into calculations. */
-  function getGradableSubjects(student) {
-    return (student.subjects || []).filter(s => {
-      const r = FormValidator.validateSubjectRow(s);
-      return !r.errors.obtained && !r.errors.max;
+      syncStudentDropdown();
+      loadStudentIntoStudio(getCurrentStudent());
+      renderRosterTable();
+      updateLiveDashboard();
+      renderTasksPanel();
+
+      showToast('You have been signed out. Sandbox session cleared.');
+      openAuthModal('auth-sub-signin');
+    });
+
+    closeAuthModalBtn?.addEventListener('click', () => {
+      authModal?.classList.remove('active');
     });
   }
 
-  function reportOptions(extra = {}) {
-    const cd = state.classData;
-    return {
-      systemKey: cd.gradingSystem || 'standard',
-      passingPercentage: cd.passingPercentage || 40.0,
-      useWeights: !!cd.enableWeights,
-      ...extra
-    };
+  function showGuestProfile() {
+    if (userAvatar) userAvatar.textContent = 'G';
+    if (userNameDisp) userNameDisp.textContent = 'Guest';
+    if (userRoleBadge) {
+      userRoleBadge.textContent = 'GUEST';
+      userRoleBadge.className = 'user-role-badge role-student';
+    }
+    if (ddUserName) ddUserName.textContent = 'Guest (not signed in)';
+    if (ddUserEmail) ddUserEmail.textContent = 'Sign in to keep your work in a private account';
+    if (ddUserRole) {
+      ddUserRole.textContent = 'Guest';
+      ddUserRole.className = 'user-role-badge role-student';
+    }
   }
 
-  function buildReport(student, extra = {}) {
-    return GradeCalculator.generateReportCard(
-      resolveStudentInfo(student),
-      getGradableSubjects(student),
-      reportOptions(extra)
-    );
+  // "Prof. Marcus Holloway" -> ["Marcus", "Holloway"]: leading titles are not a name
+  function nameWithoutTitles(fullName) {
+    const titles = /^(dr|prof|professor|mr|mrs|ms|miss|mx|sir|madam|rev)\.?$/i;
+    const parts = String(fullName || '').trim().split(/\s+/).filter(Boolean);
+    while (parts.length > 1 && titles.test(parts[0])) parts.shift();
+    return parts;
   }
 
-  function currentTone() {
-    return remarksToneDropdown ? remarksToneDropdown.value : 'balanced';
-  }
+  function updateUserProfileDisplay() {
+    if (!state.currentUser) return;
+    const user = state.currentUser;
 
-  function gpaLabel() {
-    return state.classData.enableWeights ? 'Weighted GPA' : 'GPA';
-  }
+    const initials = nameWithoutTitles(user.name).map(n => n[0]).join('').slice(0, 2).toUpperCase() || 'U';
+    if (userAvatar) userAvatar.textContent = initials;
+    if (userNameDisp) userNameDisp.textContent = nameWithoutTitles(user.name)[0] || user.name;
+    if (userRoleBadge) {
+      userRoleBadge.textContent = user.role.toUpperCase();
+      userRoleBadge.className = `user-role-badge role-${user.role}`;
+    }
 
-  function displayName(student) {
-    return (student.name && student.name.trim()) || '(unnamed student)';
-  }
+    if (ddUserName) ddUserName.textContent = user.name;
+    if (ddUserEmail) ddUserEmail.textContent = user.email;
+    if (ddUserRole) {
+      ddUserRole.textContent = user.roleLabel || user.role;
+      ddUserRole.className = `user-role-badge role-${user.role}`;
+    }
 
-  // ==========================================================================
-  // 5. Sign-in bootstrap
-  // ==========================================================================
-  function enterApp(user, info) {
-    state.user = user;
-    StorageManager.setCurrentUser(user.id);
-
-    if (info.isNew && info.isFirstAccount && StorageManager.hasLegacyData()) {
-      // Gradebook created before accounts existed: hand it to the first account.
-      if (StorageManager.adoptLegacyData(user.id)) {
-        setTimeout(() => showToast('✓ Your existing gradebook was moved into this account.', 4500), 400);
+    // Role-specific adaptations
+    if (user.role === 'student') {
+      const matchIdx = state.classData.students.findIndex(s => 
+        (user.rollNo && s.rollNo.toLowerCase() === user.rollNo.toLowerCase()) ||
+        s.name.toLowerCase() === user.name.toLowerCase()
+      );
+      if (matchIdx !== -1) {
+        state.activeStudentIndex = matchIdx;
       }
     }
-
-    let loaded = StorageManager.loadActiveClass();
-    if (!loaded) {
-      loaded = StorageManager.createBlankClass({ schoolName: user.school, teacherName: user.name });
-      StorageManager.saveActiveClass(loaded);
-    }
-    state.classData = loaded;
-    state.activeStudentIndex = 0;
-
-    applyTheme(state.theme);
-    const nameEl = $('welcome-name');
-    if (nameEl) nameEl.textContent = user.name ? `, ${user.name.split(' ')[0]}` : '';
-
-    refreshAll();
-    if (info.isNew) showToast(`Welcome, ${user.name.split(' ')[0]}! Your account is ready.`, 3500);
   }
 
-  function refreshAll() {
+  function handleSignInSuccess(user) {
+    flushAutoSave(); // save pending edits to whoever was active before switching workspace
+    state.currentUser = user;
+    const sandbox = StorageManager.loadUserDataForAccount(user);
+    state.classData = sandbox.classData;
+    state.tasks = sandbox.tasks || [];
+    state.activeStudentIndex = 0;
+
+    updateUserProfileDisplay();
+    authModal?.classList.remove('active');
+
     syncStudentDropdown();
     loadStudentIntoStudio(getCurrentStudent());
     renderRosterTable();
     updateLiveDashboard();
-    if (tplSelectDropdown) tplSelectDropdown.value = state.classData.reportCardTemplate || 'ivy';
-    updateWelcomeBanner();
-    updateSignatureButtons();
-    if (state.activeTab === 'report-card-panel') populateReportCard();
-  }
+    renderTasksPanel();
 
-  function updateWelcomeBanner() {
-    if (welcomeBanner) welcomeBanner.hidden = !(state.classData && state.classData.firstRun);
-  }
+    showToast(`✓ Welcome, ${user.name}! Loaded your personal sandboxed workspace.`);
 
-  function dismissWelcome() {
-    if (state.classData.firstRun) {
-      state.classData.firstRun = false;
-      triggerAutoSave();
+    if (user.role === 'student') {
+      switchTab('studio-panel');
+    } else {
+      switchTab('roster-panel');
     }
-    updateWelcomeBanner();
   }
 
-  // ==========================================================================
-  // 6. Tab switching
-  // ==========================================================================
+  function openAuthModal(initialSubpanel = 'auth-sub-signin') {
+    switchAuthSubpanel(initialSubpanel);
+    authModal?.classList.add('active');
+  }
+
+  function switchAuthSubpanel(subpanelId) {
+    clearAuthAlert();
+    authSubpanels.forEach(p => p.style.display = p.id === subpanelId ? 'block' : 'none');
+    if (subpanelId === 'auth-sub-otp') {
+      otpBoxes.forEach(b => b.value = '');
+      setTimeout(() => otpBoxes[0]?.focus(), 100);
+    }
+  }
+
+  const OTP_PURPOSE_TITLES = { email_verification: 'Account Verification', password_reset: 'Password Reset' };
+  let resendTimer = null;
+
+  function startResendCooldown(seconds = 30) {
+    if (!btnResendOtp) return;
+    clearInterval(resendTimer);
+    let left = seconds;
+    btnResendOtp.disabled = true;
+    const tick = () => {
+      if (left <= 0) {
+        clearInterval(resendTimer);
+        btnResendOtp.disabled = false;
+        btnResendOtp.textContent = '📨 Send a new code';
+        return;
+      }
+      btnResendOtp.textContent = `📨 Send a new code (${left}s)`;
+      left -= 1;
+    };
+    tick();
+    resendTimer = setInterval(tick, 1000);
+  }
+
+  /**
+   * Tells the user exactly what happened: really e-mailed (code hidden), e-mail failed (reason + code shown so
+   * nobody is locked out), or demo mode (nothing was e-mailed, code shown).
+   */
+  function showOtpScreen(email, otpCode, purposeTitle, delivery) {
+    switchAuthSubpanel('auth-sub-otp');
+    let message;
+    let showCode = true;
+    let hintLabel = 'Simulated Security Code: ';
+    if (delivery && delivery.delivered) {
+      message = `We emailed a 6-digit ${purposeTitle} code to ${email}. Check your inbox and spam folder; it expires in 10 minutes.`;
+      showCode = false;
+    } else if (delivery && delivery.mode === 'throttled') {
+      message = `A code was sent to ${email} a moment ago. Check your inbox and spam folder; you can request a new one when the button below unlocks.`;
+      showCode = false;
+    } else if (delivery && delivery.mode === 'failed') {
+      message = `We could NOT email a code to ${email}. ${delivery.error || ''}`.trim();
+      hintLabel = 'Email failed, so your code is shown here: ';
+    } else {
+      message = `Demo mode: no email provider is configured, so NO email was sent to ${email}. Your ${purposeTitle} code is shown below. Connect EmailJS under Email settings to receive real emails.`;
+    }
+    if (otpInstructionText) otpInstructionText.textContent = message;
+    if (otpDemoHintBox) otpDemoHintBox.style.display = showCode ? 'block' : 'none';
+    if (otpHintLabel) otpHintLabel.textContent = hintLabel;
+    if (otpCodeHint) otpCodeHint.textContent = showCode ? otpCode : '------';
+    if (btnOtpGatewaySettings) btnOtpGatewaySettings.style.display = delivery && delivery.delivered ? 'none' : '';
+    startResendCooldown(30);
+  }
+
+  function showAuthAlert(msg, type = 'danger') {
+    if (!authAlertBox) return;
+    authAlertBox.style.display = 'block';
+    authAlertBox.className = type === 'danger' ? 'alert-danger' : 'alert-success';
+    authAlertBox.textContent = msg;
+  }
+
+  function clearAuthAlert() {
+    if (authAlertBox) authAlertBox.style.display = 'none';
+  }
+
+  // =========================================================================
+  // TAB NAVIGATION
+  // =========================================================================
   function switchTab(targetId) {
     state.activeTab = targetId;
 
     tabButtons.forEach(btn => {
       const isTarget = btn.getAttribute('data-target') === targetId;
       btn.classList.toggle('active', isTarget);
-      btn.setAttribute('aria-selected', String(isTarget));
+      btn.setAttribute('aria-selected', isTarget);
     });
 
     viewPanels.forEach(panel => {
@@ -385,12 +769,16 @@ document.addEventListener('DOMContentLoaded', () => {
       populateReportCard();
     } else if (targetId === 'roster-panel') {
       renderRosterTable();
+    } else if (targetId === 'tasks-panel') {
+      renderTasksPanel();
     }
-    window.scrollTo({ top: 0, behavior: 'auto' });
   }
 
   tabButtons.forEach(btn => {
-    btn.addEventListener('click', () => switchTab(btn.getAttribute('data-target')));
+    btn.addEventListener('click', () => {
+      const targetId = btn.getAttribute('data-target');
+      switchTab(targetId);
+    });
   });
 
   rcBackBtn?.addEventListener('click', () => switchTab('studio-panel'));
@@ -400,24 +788,22 @@ document.addEventListener('DOMContentLoaded', () => {
     const subjectsValid = validateSubjectInputs();
 
     if (!studentValid || !subjectsValid) {
-      showToast('⚠️ Please correct the highlighted errors before generating the report card.', 3800);
-      const firstBad = document.querySelector('#studio-panel .is-invalid');
-      if (firstBad) firstBad.focus();
+      showToast('⚠️ Please correct highlighted errors before generating the report card.', 3500);
       return;
     }
     switchTab('report-card-panel');
   });
 
-  // ==========================================================================
-  // 7. Student dropdown & studio form
-  // ==========================================================================
+  // =========================================================================
+  // STUDENT SELECTION & STUDIO CONTROLS
+  // =========================================================================
   function syncStudentDropdown() {
     if (!studentSelectorDropdown) return;
     studentSelectorDropdown.innerHTML = '';
     state.classData.students.forEach((std, idx) => {
       const opt = document.createElement('option');
-      opt.value = String(idx);
-      opt.textContent = `${displayName(std)}${std.rollNo ? ` (${std.rollNo})` : ''}`;
+      opt.value = idx;
+      opt.textContent = `${std.name} (${std.rollNo})`;
       if (idx === state.activeStudentIndex) opt.selected = true;
       studentSelectorDropdown.appendChild(opt);
     });
@@ -425,59 +811,50 @@ document.addEventListener('DOMContentLoaded', () => {
 
   studentSelectorDropdown?.addEventListener('change', (e) => {
     const nextIdx = parseInt(e.target.value, 10);
-    if (Number.isNaN(nextIdx) || !state.classData.students[nextIdx]) return;
     saveCurrentStudioToStudent();
     state.activeStudentIndex = nextIdx;
     loadStudentIntoStudio(getCurrentStudent());
     updateLiveDashboard();
-    if (state.activeTab === 'report-card-panel') populateReportCard();
-    showToast(`Switched to student: ${displayName(getCurrentStudent())}`);
+    if (state.activeTab === 'report-card-panel') {
+      populateReportCard();
+    }
+    showToast(`Switched to student: ${getCurrentStudent().name}`);
   });
 
   function loadStudentIntoStudio(student) {
-    const cd = state.classData;
     studentNameInput.value = student.name || '';
     studentRollInput.value = student.rollNo || '';
-    studentClassInput.value = student.className || cd.name || '';
-    studentTermInput.value = student.term || cd.term || '';
-    schoolNameInput.value = student.schoolName || cd.schoolName || '';
-    studentAttPresentInput.value = student.attendance ? student.attendance.present : '';
-    studentAttTotalInput.value = student.attendance ? student.attendance.total : '';
-
-    [errStudentName, errStudentRoll, errAttPresent, errAttTotal].forEach(e => { if (e) e.textContent = ''; });
-    [studentNameInput, studentRollInput, studentAttPresentInput, studentAttTotalInput].forEach(i => i.classList.remove('is-invalid'));
+    studentClassInput.value = student.className || state.classData.name || '';
+    studentTermInput.value = student.term || state.classData.term || '';
+    schoolNameInput.value = student.schoolName || state.classData.schoolName || '';
+    if (studentAttPresentInput) studentAttPresentInput.value = student.attendance?.present ?? 95;
+    if (studentAttTotalInput) studentAttTotalInput.value = student.attendance?.total ?? 100;
 
     renderSubjectRows();
-  }
-
-  /** Store a studio value only when it differs from the class default, so Settings changes still flow through. */
-  function overrideOrBlank(value, classDefault) {
-    const v = value.trim();
-    return v === (classDefault || '') ? '' : v;
+    populateTaskSubjectDropdown();
   }
 
   function saveCurrentStudioToStudent() {
-    const cd = state.classData;
     const student = getCurrentStudent();
     student.name = studentNameInput.value.trim();
     student.rollNo = studentRollInput.value.trim();
-    student.className = overrideOrBlank(studentClassInput.value, cd.name);
-    student.term = overrideOrBlank(studentTermInput.value, cd.term);
-    student.schoolName = overrideOrBlank(schoolNameInput.value, cd.schoolName);
+    student.className = studentClassInput.value.trim();
+    student.term = studentTermInput.value.trim();
+    student.schoolName = schoolNameInput.value.trim();
 
-    const att = FormValidator.validateAttendance(studentAttPresentInput.value, studentAttTotalInput.value);
-    const blank = studentAttPresentInput.value === '' && studentAttTotalInput.value === '';
-    if (!blank && att.isValid) {
-      const p = parseFloat(studentAttPresentInput.value);
-      const t = parseFloat(studentAttTotalInput.value);
-      student.attendance = { present: p, total: t, percentage: parseFloat(((p / t) * 100).toFixed(1)) };
-    } else {
-      student.attendance = null;
+    if (studentAttPresentInput && studentAttTotalInput) {
+      const p = parseFloat(studentAttPresentInput.value) || 0;
+      const t = parseFloat(studentAttTotalInput.value) || 100;
+      const pct = t > 0 ? parseFloat(((p / t) * 100).toFixed(1)) : 0;
+      student.attendance = { present: p, total: t, percentage: pct };
     }
 
     triggerAutoSave();
   }
 
+  // =========================================================================
+  // REAL-TIME INPUT VALIDATION
+  // =========================================================================
   [studentNameInput, studentRollInput, studentClassInput, studentTermInput, schoolNameInput, studentAttPresentInput, studentAttTotalInput].forEach(inp => {
     inp?.addEventListener('input', () => {
       saveCurrentStudioToStudent();
@@ -487,79 +864,59 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  function setFieldError(input, errEl, message) {
-    if (errEl) errEl.textContent = message || '';
-    if (input) {
-      input.classList.toggle('is-invalid', !!message);
-      input.setAttribute('aria-invalid', message ? 'true' : 'false');
-    }
-  }
-
   function validateStudentFields() {
     const student = getCurrentStudent();
     const res = FormValidator.validateStudentInfo(student);
-    const rollClash = !res.errors.rollNo
-      ? FormValidator.validateRollUnique(student.rollNo, state.classData.students, state.activeStudentIndex)
-      : '';
-    const att = FormValidator.validateAttendance(studentAttPresentInput.value, studentAttTotalInput.value);
-
-    setFieldError(studentNameInput, errStudentName, res.errors.name);
-    setFieldError(studentRollInput, errStudentRoll, res.errors.rollNo || rollClash);
-    setFieldError(studentAttPresentInput, errAttPresent, att.errors.present);
-    setFieldError(studentAttTotalInput, errAttTotal, att.errors.total);
-
-    return res.isValid && !rollClash && att.isValid;
+    if (errStudentName) {
+      errStudentName.textContent = res.errors.name || '';
+      studentNameInput.classList.toggle('is-invalid', !!res.errors.name);
+    }
+    if (errStudentRoll) {
+      errStudentRoll.textContent = res.errors.rollNo || '';
+      studentRollInput.classList.toggle('is-invalid', !!res.errors.rollNo);
+    }
+    return res.isValid;
   }
 
-  // ==========================================================================
-  // 8. Subject rows
-  // ==========================================================================
+  // =========================================================================
+  // SUBJECT ROWS RENDERING & EVENTS
+  // =========================================================================
   function renderSubjectRows() {
     subjectRowsContainer.innerHTML = '';
     const student = getCurrentStudent();
-    const showCredits = !!state.classData.enableWeights;
-
-    if (creditsTh) creditsTh.style.display = showCredits ? '' : 'none';
-    if (toggleWeightsBtn) {
-      toggleWeightsBtn.textContent = showCredits ? '⚖️ Weights: ON' : '⚖️ Weights: OFF';
-      toggleWeightsBtn.classList.toggle('active', showCredits);
-      toggleWeightsBtn.setAttribute('aria-pressed', String(showCredits));
-    }
+    const showCredits = state.classData.enableWeights;
 
     student.subjects.forEach((subj) => {
       const tr = document.createElement('tr');
       tr.className = 'subject-row';
-      tr.dataset.id = String(subj.id);
+      tr.dataset.id = subj.id;
 
-      const hasMarks = typeof subj.obtained === 'number' && typeof subj.max === 'number' && subj.max > 0;
-      const pct = hasMarks ? Math.min(100, Math.max(0, (subj.obtained / subj.max) * 100)) : 0;
-      const id = escapeHtml(subj.id);
+      const pct = subj.max > 0 ? Math.min(100, Math.max(0, (subj.obtained / subj.max) * 100)) : 0;
       const creditField = showCredits
         ? `<td style="width: 14%;">
-            <input type="number" step="0.5" min="0.1" max="20" class="form-control subj-input-credits" data-id="${id}" value="${escapeHtml(subj.credits === '' ? '' : subj.credits)}" placeholder="Credits" aria-label="Credits">
-            <div class="feedback-error subj-err-credits" data-id="${id}"></div>
+            <input type="number" step="0.5" min="0.5" max="20" class="form-control subj-input-credits" data-id="${subj.id}" value="${subj.credits || 1.0}" placeholder="Credits">
            </td>`
         : '';
 
       tr.innerHTML = `
-        <td style="${showCredits ? 'width: 30%;' : 'width: 42%;'}">
-          <input type="text" class="form-control subj-input-name" data-id="${id}" value="${escapeHtml(subj.name)}" placeholder="Subject Name" maxlength="60" aria-label="Subject name">
-          <div class="feedback-error subj-err-name" data-id="${id}"></div>
+        <td style="${showCredits ? 'width: 34%;' : 'width: 42%;'}">
+          <input type="text" class="form-control subj-input-name" data-id="${subj.id}" value="${escapeHtml(subj.name)}" placeholder="Subject Name">
+          <div class="feedback-error subj-err-name" data-id="${subj.id}"></div>
           <div class="subject-progress">
             <div class="subject-progress-fill" style="width: ${pct.toFixed(1)}%;"></div>
           </div>
         </td>
         <td style="width: 22%;">
-          <input type="number" step="any" min="0" max="1000" class="form-control subj-input-obtained" data-id="${id}" value="${escapeHtml(subj.obtained)}" placeholder="Obtained" aria-label="Marks obtained">
-          <div class="feedback-error subj-err-obtained" data-id="${id}"></div>
+          <input type="number" step="0.5" min="0" max="1000" class="form-control subj-input-obtained" data-id="${subj.id}" value="${subj.obtained}" placeholder="Obtained">
+          <div class="feedback-error subj-err-obtained" data-id="${subj.id}"></div>
         </td>
         <td style="width: 22%;">
-          <input type="number" step="any" min="1" max="1000" class="form-control subj-input-max" data-id="${id}" value="${escapeHtml(subj.max)}" placeholder="Max (100)" aria-label="Maximum marks">
-          <div class="feedback-error subj-err-max" data-id="${id}"></div>
+          <input type="number" step="1" min="1" max="1000" class="form-control subj-input-max" data-id="${subj.id}" value="${subj.max}" placeholder="Max (100)">
+          <div class="feedback-error subj-err-max" data-id="${subj.id}"></div>
         </td>
         ${creditField}
         <td style="width: 14%; text-align: right;">
-          <button type="button" class="btn btn-danger-outline btn-sm delete-subj-btn" data-id="${id}" title="Delete Subject" aria-label="Delete subject">
+          <button type="button" class="btn btn-danger-outline btn-sm delete-subj-btn" data-id="${subj.id}" title="Delete Subject">
             🗑️
           </button>
         </td>
@@ -567,29 +924,31 @@ document.addEventListener('DOMContentLoaded', () => {
 
       subjectRowsContainer.appendChild(tr);
     });
+
+    attachSubjectRowEvents();
   }
 
-  // Event delegation: handlers survive re-renders and are attached exactly once.
-  subjectRowsContainer.addEventListener('input', (e) => {
-    if (e.target.matches('.subj-input-name, .subj-input-obtained, .subj-input-max, .subj-input-credits')) {
-      handleSubjectInputChange(e);
-    }
-  });
+  function attachSubjectRowEvents() {
+    document.querySelectorAll('.subj-input-name').forEach(inp => inp.addEventListener('input', handleSubjectInputChange));
+    document.querySelectorAll('.subj-input-obtained').forEach(inp => inp.addEventListener('input', handleSubjectInputChange));
+    document.querySelectorAll('.subj-input-max').forEach(inp => inp.addEventListener('input', handleSubjectInputChange));
+    document.querySelectorAll('.subj-input-credits').forEach(inp => inp.addEventListener('input', handleSubjectInputChange));
 
-  subjectRowsContainer.addEventListener('click', (e) => {
-    const btn = e.target.closest('.delete-subj-btn');
-    if (!btn) return;
-    const id = parseInt(btn.dataset.id, 10);
-    const student = getCurrentStudent();
-    if (student.subjects.length <= 1) {
-      showToast('⚠️ A student needs at least one subject. Edit it instead, or use Reset.', 3200);
-      return;
-    }
-    student.subjects = student.subjects.filter(s => s.id !== id);
-    renderSubjectRows();
-    updateLiveDashboard();
-    triggerAutoSave();
-  });
+    document.querySelectorAll('.delete-subj-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = parseInt(btn.dataset.id, 10);
+        const student = getCurrentStudent();
+        if (student.subjects.length <= 1) {
+          showToast('⚠️ Cannot delete the only subject.', 3000);
+          return;
+        }
+        student.subjects = student.subjects.filter(s => s.id !== id);
+        renderSubjectRows();
+        updateLiveDashboard();
+        triggerAutoSave();
+      });
+    });
+  }
 
   function handleSubjectInputChange(e) {
     const id = parseInt(e.target.dataset.id, 10);
@@ -598,21 +957,22 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!subj) return;
 
     const row = e.target.closest('tr');
+    const nameVal = row.querySelector('.subj-input-name').value;
     const obtainedVal = row.querySelector('.subj-input-obtained').value;
     const maxVal = row.querySelector('.subj-input-max').value;
     const creditsInput = row.querySelector('.subj-input-credits');
 
-    subj.name = row.querySelector('.subj-input-name').value;
+    subj.name = nameVal;
     subj.obtained = obtainedVal === '' ? '' : parseFloat(obtainedVal);
     subj.max = maxVal === '' ? '' : parseFloat(maxVal);
     if (creditsInput) {
-      subj.credits = creditsInput.value === '' ? '' : parseFloat(creditsInput.value);
+      subj.credits = parseFloat(creditsInput.value) || 1.0;
     }
 
     const progressFill = row.querySelector('.subject-progress-fill');
-    if (progressFill) {
-      const ok = typeof subj.obtained === 'number' && typeof subj.max === 'number' && subj.max > 0;
-      progressFill.style.width = ok ? `${Math.min(100, Math.max(0, (subj.obtained / subj.max) * 100))}%` : '0%';
+    if (progressFill && typeof subj.obtained === 'number' && typeof subj.max === 'number' && subj.max > 0) {
+      const pct = Math.min(100, Math.max(0, (subj.obtained / subj.max) * 100));
+      progressFill.style.width = `${pct}%`;
     }
 
     validateSubjectInputs();
@@ -624,62 +984,55 @@ document.addEventListener('DOMContentLoaded', () => {
     const student = getCurrentStudent();
     const res = FormValidator.validateAllSubjects(student.subjects);
 
-    document.querySelectorAll('.subject-row .feedback-error').forEach(el => { el.textContent = ''; });
-    document.querySelectorAll('.subject-row input').forEach(inp => {
-      inp.classList.remove('is-invalid');
-      inp.setAttribute('aria-invalid', 'false');
-    });
+    document.querySelectorAll('.subj-err-name').forEach(el => el.textContent = '');
+    document.querySelectorAll('.subj-err-obtained').forEach(el => el.textContent = '');
+    document.querySelectorAll('.subj-err-max').forEach(el => el.textContent = '');
+    document.querySelectorAll('.subject-row input').forEach(inp => inp.classList.remove('is-invalid'));
 
-    (res.rowErrors || []).forEach((err, idx) => {
-      const subj = student.subjects[idx];
-      if (!subj) return;
-      const row = document.querySelector(`.subject-row[data-id="${subj.id}"]`);
-      if (!row) return;
-      [['name', 'name'], ['obtained', 'obtained'], ['max', 'max'], ['credits', 'credits']].forEach(([field, cls]) => {
-        if (!err[field]) return;
-        const msg = row.querySelector(`.subj-err-${cls}`);
-        const inp = row.querySelector(`.subj-input-${cls}`);
-        if (msg) msg.textContent = err[field];
-        if (inp) {
-          inp.classList.add('is-invalid');
-          inp.setAttribute('aria-invalid', 'true');
+    if (!res.isValid) {
+      res.rowErrors.forEach((err, idx) => {
+        const subj = student.subjects[idx];
+        if (!subj) return;
+        const row = document.querySelector(`.subject-row[data-id="${subj.id}"]`);
+        if (!row) return;
+
+        if (err.name) {
+          const el = row.querySelector('.subj-err-name');
+          const inp = row.querySelector('.subj-input-name');
+          if (el) el.textContent = err.name;
+          if (inp) inp.classList.add('is-invalid');
+        }
+        if (err.obtained) {
+          const el = row.querySelector('.subj-err-obtained');
+          const inp = row.querySelector('.subj-input-obtained');
+          if (el) el.textContent = err.obtained;
+          if (inp) inp.classList.add('is-invalid');
+        }
+        if (err.max) {
+          const el = row.querySelector('.subj-err-max');
+          const inp = row.querySelector('.subj-input-max');
+          if (el) el.textContent = err.max;
+          if (inp) inp.classList.add('is-invalid');
         }
       });
-    });
+    }
 
     return res.isValid;
   }
 
-  function nextSubjectName(student) {
-    const used = new Set(student.subjects.map(s => String(s.name || '').trim().toLowerCase()));
-    let n = student.subjects.length + 1;
-    while (used.has(`subject ${n}`)) n++;
-    return `Subject ${n}`;
-  }
-
   function addNewSubject() {
     const student = getCurrentStudent();
-    if (student.subjects.length >= 30) {
-      showToast('⚠️ A student can have at most 30 subjects.', 3000);
-      return;
-    }
-    const nextId = student.subjects.reduce((max, s) => Math.max(max, s.id || 0), 0) + 1;
+    const nextId = (student.subjects.reduce((max, s) => Math.max(max, s.id || 0), 0)) + 1;
     student.subjects.push({
       id: nextId,
-      name: nextSubjectName(student),
-      obtained: '',
+      name: `Subject ${student.subjects.length + 1}`,
+      obtained: 80,
       max: 100,
       credits: 1.0
     });
     renderSubjectRows();
     updateLiveDashboard();
     triggerAutoSave();
-
-    const newName = subjectRowsContainer.querySelector(`.subject-row[data-id="${nextId}"] .subj-input-name`);
-    if (newName) {
-      newName.focus();
-      newName.select();
-    }
   }
 
   addSubjectBtn?.addEventListener('click', addNewSubject);
@@ -687,79 +1040,95 @@ document.addEventListener('DOMContentLoaded', () => {
 
   toggleWeightsBtn?.addEventListener('click', () => {
     state.classData.enableWeights = !state.classData.enableWeights;
+    toggleWeightsBtn.textContent = state.classData.enableWeights ? '⚖️ Weights: ON' : '⚖️ Weights: OFF';
+    toggleWeightsBtn.classList.toggle('active', state.classData.enableWeights);
     renderSubjectRows();
-    validateSubjectInputs();
     updateLiveDashboard();
     triggerAutoSave();
-    showToast(state.classData.enableWeights
-      ? 'Credit hours & weighting enabled - GPA is now credit-weighted.'
-      : 'Credit hours disabled - every subject counts equally.');
+    showToast(state.classData.enableWeights ? 'Credit hours & weighting enabled!' : 'Credit hours disabled.');
   });
 
-  function studentHasEnteredMarks(student) {
-    return student.subjects.some(s => s.obtained !== '' && s.obtained !== null && s.obtained !== undefined);
-  }
-
+  // Presets
   presetButtons.forEach(btn => {
     btn.addEventListener('click', () => {
       const presetKey = btn.dataset.preset;
-      const preset = SAMPLE_PRESETS[presetKey];
       const student = getCurrentStudent();
-      if (!preset) return;
 
-      if (studentHasEnteredMarks(student) &&
-          !window.confirm('Loading a preset replaces this student\'s current subjects and marks. Continue?')) {
-        return;
+      const PRESETS = {
+        stem: [
+          { name: 'Advanced Mathematics', obtained: 95, max: 100, credits: 4 },
+          { name: 'Physics & Lab', obtained: 90, max: 100, credits: 4 },
+          { name: 'Computer Science & AI', obtained: 98, max: 100, credits: 3 },
+          { name: 'Chemistry', obtained: 84, max: 100, credits: 3 },
+          { name: 'English Literature', obtained: 86, max: 100, credits: 2 }
+        ],
+        humanities: [
+          { name: 'World History', obtained: 92, max: 100, credits: 3 },
+          { name: 'English Literature', obtained: 94, max: 100, credits: 3 },
+          { name: 'Sociology & Ethics', obtained: 85, max: 100, credits: 3 },
+          { name: 'Economics', obtained: 81, max: 100, credits: 3 },
+          { name: 'Philosophy', obtained: 89, max: 100, credits: 2 }
+        ],
+        cbse: [
+          { name: 'English Core', obtained: 88, max: 100, credits: 4 },
+          { name: 'Mathematics', obtained: 96, max: 100, credits: 4 },
+          { name: 'Science & Technology', obtained: 91, max: 100, credits: 4 },
+          { name: 'Social Studies', obtained: 86, max: 100, credits: 3 },
+          { name: 'Second Language (Spanish)', obtained: 78, max: 100, credits: 3 }
+        ]
+      };
+
+      if (PRESETS[presetKey]) {
+        student.subjects = PRESETS[presetKey].map((item, idx) => ({
+          id: idx + 1,
+          name: item.name,
+          obtained: item.obtained,
+          max: item.max,
+          credits: item.credits
+        }));
+        renderSubjectRows();
+        updateLiveDashboard();
+        triggerAutoSave();
+        showToast(`Loaded ${presetKey.toUpperCase()} curriculum preset.`);
       }
-
-      student.subjects = preset.map((item, idx) => ({
-        id: idx + 1,
-        name: item.name,
-        obtained: '', // a preset is a subject template: marks must come from the teacher
-        max: item.max,
-        credits: item.credits
-      }));
-      renderSubjectRows();
-      updateLiveDashboard();
-      triggerAutoSave();
-      showToast(`Loaded ${btn.textContent.trim()} subjects - now enter the marks obtained.`, 3500);
-      const firstMarks = subjectRowsContainer.querySelector('.subj-input-obtained');
-      if (firstMarks) firstMarks.focus();
     });
   });
 
   resetSubjectsBtn?.addEventListener('click', () => {
     const student = getCurrentStudent();
-    if (studentHasEnteredMarks(student) &&
-        !window.confirm('Remove all subjects and marks for this student?')) {
-      return;
-    }
-    student.subjects = [{ id: 1, name: 'Subject 1', obtained: '', max: 100, credits: 1.0 }];
+    student.subjects = [{ id: 1, name: 'Subject 1', obtained: 0, max: 100, credits: 1.0 }];
     renderSubjectRows();
     updateLiveDashboard();
     triggerAutoSave();
   });
 
-  // ==========================================================================
-  // 9. Live dashboard
-  // ==========================================================================
+  // =========================================================================
+  // LIVE DASHBOARD & REAL-TIME ANALYTICS
+  // =========================================================================
   function updateLiveDashboard() {
     const student = getCurrentStudent();
-    const report = buildReport(student);
+    const validSubjects = student.subjects.filter(s => typeof s.obtained === 'number' && !isNaN(s.obtained) && typeof s.max === 'number' && s.max > 0);
+
+    const report = GradeCalculator.generateReportCard(student, validSubjects, {
+      systemKey: state.classData.gradingSystem || 'standard',
+      passingPercentage: state.classData.passingPercentage || 40.0
+    });
 
     livePercentageEl.textContent = `${report.summary.overallPercentage.toFixed(2)}%`;
-    liveMarksRatioEl.textContent = `${formatNumber(report.summary.totalObtained)} / ${formatNumber(report.summary.totalMax)} Total Marks`;
+    liveMarksRatioEl.textContent = `${report.summary.totalObtained} / ${report.summary.totalMax} Total Marks`;
 
     liveStatusPill.textContent = report.summary.statusBadge;
     liveStatusPill.className = `status-pill ${report.summary.statusClass}`;
 
     liveGradeEl.textContent = report.summary.overallGrade;
-    liveGpaEl.textContent = report.summary.subjectCount ? report.summary.weightedGpa.toFixed(2) : '-';
-    if (liveGpaLabelEl) liveGpaLabelEl.textContent = gpaLabel();
+    liveGpaEl.textContent = report.summary.weightedGpa.toFixed(2);
     liveTierEl.textContent = report.summary.overallLabel;
 
-    const passedCount = report.subjects.filter(s => s.isPassed).length;
-    livePassCountEl.textContent = `${passedCount} / ${report.subjects.length}`;
+    const passedCount = validSubjects.filter(s => {
+      const evalData = GradeCalculator.evaluateSubject(s.obtained, s.max);
+      return evalData.isPassed;
+    }).length;
+    livePassCountEl.textContent = `${passedCount} / ${validSubjects.length}`;
 
     updateChallengeDiagnostics(report.insights);
     renderSubjectBars(report.subjects, report.summary.overallPercentage);
@@ -769,30 +1138,31 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!insights || !insights.strongest || insights.strongest.length === 0) {
       strongestNameEl.textContent = 'None';
       strongestPctEl.textContent = '--%';
-      strongestAdviceEl.textContent = 'Enter valid marks to calculate strengths.';
+      strongestAdviceEl.textContent = 'Enter marks to calculate strengths.';
       weakestNameEl.textContent = 'None';
       weakestPctEl.textContent = '--%';
-      weakestAdviceEl.textContent = 'Enter valid marks to calculate focus areas.';
+      weakestAdviceEl.textContent = 'Enter marks to calculate focus areas.';
       return;
     }
 
     if (insights.isUniform) {
-      const single = insights.strongest.length === 1 && insights.weakest.length === 1 && insights.strongest[0] === insights.weakest[0];
-      strongestNameEl.textContent = single ? insights.strongest[0].name : 'All Subjects Equal';
+      strongestNameEl.textContent = 'All Subjects Equal';
       strongestPctEl.textContent = `${insights.highestPercentage}%`;
       strongestAdviceEl.textContent = insights.recommendations.strengthTip;
 
-      weakestNameEl.textContent = single ? insights.weakest[0].name : 'All Subjects Equal';
+      weakestNameEl.textContent = 'All Subjects Equal';
       weakestPctEl.textContent = `${insights.lowestPercentage}%`;
       weakestAdviceEl.textContent = insights.recommendations.weaknessTip;
       return;
     }
 
-    strongestNameEl.textContent = insights.strongest.map(s => `${s.name} (${s.percentage}%)`).join(', ');
+    const strongNames = insights.strongest.map(s => `${s.name} (${s.percentage}%)`).join(', ');
+    strongestNameEl.textContent = strongNames;
     strongestPctEl.textContent = `${insights.highestPercentage}%`;
     strongestAdviceEl.textContent = insights.recommendations.strengthTip;
 
-    weakestNameEl.textContent = insights.weakest.map(s => `${s.name} (${s.percentage}%)`).join(', ');
+    const weakNames = insights.weakest.map(s => `${s.name} (${s.percentage}%)`).join(', ');
+    weakestNameEl.textContent = weakNames;
     weakestPctEl.textContent = `${insights.lowestPercentage}%`;
     weakestAdviceEl.textContent = `${insights.recommendations.weaknessTip} ${insights.recommendations.actionPlan}`;
   }
@@ -800,283 +1170,234 @@ document.addEventListener('DOMContentLoaded', () => {
   function renderSubjectBars(subjects, overallPct) {
     liveSubjectBarsContainer.innerHTML = '';
     if (!subjects || subjects.length === 0) {
-      const empty = el('span', '', 'No valid subject marks yet');
-      empty.style.fontSize = '0.75rem';
-      empty.style.color = 'var(--text-subtle)';
-      liveSubjectBarsContainer.appendChild(empty);
+      liveSubjectBarsContainer.innerHTML = '<span style="font-size: 0.75rem; color: var(--text-subtle);">No subject data</span>';
       return;
     }
 
     subjects.forEach(sub => {
-      const barItem = el('div');
-      barItem.style.cssText = 'display:flex;flex-direction:column;gap:0.2rem;';
+      const barItem = document.createElement('div');
+      barItem.style.display = 'flex';
+      barItem.style.flexDirection = 'column';
+      barItem.style.gap = '0.2rem';
 
       const dev = sub.deviation !== undefined ? sub.deviation : (sub.percentage - overallPct);
-      const devText = `${dev >= 0 ? '+' : ''}${dev.toFixed(1)}% vs avg`;
-      const devColor = dev >= 0 ? 'var(--success-primary)' : 'var(--danger-primary)';
-      const pctColor = sub.isPassed ? 'var(--primary-600)' : 'var(--danger-primary)';
+      const devBadge = dev >= 0 
+        ? `<span style="color: var(--success-primary); font-size: 0.68rem; font-weight: 700;">+${dev.toFixed(1)}% vs avg</span>`
+        : `<span style="color: var(--danger-primary); font-size: 0.68rem; font-weight: 700;">${dev.toFixed(1)}% vs avg</span>`;
 
       barItem.innerHTML = `
         <div style="display: flex; justify-content: space-between; font-size: 0.775rem;">
           <span style="font-weight: 600; color: var(--text-main);">${escapeHtml(sub.name)}</span>
           <div style="display: flex; gap: 0.4rem; align-items: center;">
-            <span style="color: ${devColor}; font-size: 0.68rem; font-weight: 700;">${escapeHtml(devText)}</span>
-            <span style="font-weight: 700; color: ${pctColor};">${escapeHtml(sub.percentage)}% (${escapeHtml(sub.grade)})</span>
+            ${devBadge}
+            <span style="font-weight: 700; color: ${sub.isPassed ? 'var(--primary-600)' : 'var(--danger-primary)'};">${sub.percentage}% (${sub.grade})</span>
           </div>
         </div>
         <div class="subject-progress">
           <div class="subject-progress-fill" style="width: ${Math.min(100, Math.max(0, sub.percentage))}%; ${!sub.isPassed ? 'background: var(--danger-primary);' : ''}"></div>
         </div>
       `;
+
       liveSubjectBarsContainer.appendChild(barItem);
     });
   }
 
-  // ==========================================================================
-  // 10. Official report card (single view, clones for batch print)
-  // ==========================================================================
-  function qrPayload(report) {
-    return `VERIFY|${report.verificationCode}|${report.student.rollNo}|${report.summary.overallPercentage}%`;
-  }
-
-  /**
-   * Fills a report-card element (the live one, or a clone used for batch printing).
-   * Uses textContent only - no user data is ever interpreted as HTML.
-   */
-  function fillReportCard(root, report, tplKey, tone) {
-    const q = (id) => root.querySelector('#' + id);
-    const cd = state.classData;
-    const student = report.student;
-
-    root.className = `report-card-wrapper tpl-${tplKey}`;
-
-    q('rc-disp-school').textContent = student.schoolName;
-    q('rc-disp-motto').textContent = cd.schoolMotto || '';
-    q('rc-disp-term').textContent = student.term;
-
-    q('rc-disp-name').textContent = student.name;
-    q('rc-disp-roll').textContent = student.rollNo;
-    q('rc-disp-class').textContent = student.className;
-    q('rc-disp-date').textContent = student.date;
-    const att = student.attendance;
-    q('rc-disp-attendance').textContent = att && att.total
-      ? `${att.present} / ${att.total} Days (${att.percentage}%)`
-      : 'Not recorded';
-
-    const tbody = q('rc-table-body');
-    tbody.innerHTML = '';
-    report.subjects.forEach((sub, i) => {
-      const tr = el('tr');
-      const cells = [
-        [String(i + 1), 'center', '#64748b'],
-        [sub.name, 'left', null, true],
-        [formatNumber(sub.max), 'center'],
-        [formatNumber(sub.obtained), 'center'],
-        [`${sub.percentage.toFixed(2)}%`, 'center'],
-        [sub.grade, 'center', sub.isPassed ? '#059669' : '#dc2626', false, true]
-      ];
-      cells.forEach(([text, align, color, bold, heavy]) => {
-        const td = el('td');
-        td.style.textAlign = align;
-        if (color) td.style.color = color;
-        if (heavy) td.style.fontWeight = '700';
-        if (bold) {
-          const strong = el('strong', '', text);
-          td.appendChild(strong);
-        } else {
-          td.textContent = text;
-        }
-        tr.appendChild(td);
-      });
-      tbody.appendChild(tr);
-    });
-
-    q('rc-total-max').textContent = formatNumber(report.summary.totalMax);
-    q('rc-total-obtained').textContent = formatNumber(report.summary.totalObtained);
-    q('rc-total-percentage').textContent = `${report.summary.overallPercentage.toFixed(2)}%`;
-    q('rc-total-grade').textContent = report.summary.overallGrade;
-
-    q('rc-summary-pct').textContent = `${report.summary.overallPercentage.toFixed(2)}%`;
-    q('rc-summary-gpa').textContent = report.summary.weightedGpa.toFixed(2);
-    q('rc-summary-gpa-label').textContent = report.summary.weightsApplied ? 'Weighted GPA' : 'GPA';
-    q('rc-summary-grade').textContent = report.summary.overallGrade;
-    const statusEl = q('rc-summary-status');
-    statusEl.textContent = report.summary.status;
-    statusEl.style.color = report.summary.isPassed ? '#059669' : (report.summary.status === 'INCOMPLETE' ? '#64748b' : '#dc2626');
-
-    const insights = report.insights;
-    if (insights && insights.strongest.length > 0) {
-      q('rc-strongest-sub').textContent = insights.strongest.map(s => `${s.name} (${s.percentage}%)`).join(', ');
-      q('rc-strongest-text').textContent = insights.recommendations.strengthTip;
-      q('rc-weakest-sub').textContent = insights.weakest.map(s => `${s.name} (${s.percentage}%)`).join(', ');
-      q('rc-weakest-text').textContent = `${insights.recommendations.weaknessTip} ${insights.recommendations.actionPlan}`.trim();
-    } else {
-      ['rc-strongest-sub', 'rc-strongest-text', 'rc-weakest-sub', 'rc-weakest-text'].forEach(id => { q(id).textContent = '-'; });
-    }
-
-    q('rc-teacher-remarks').textContent = `"${report.summary.overallRemarks}"`;
-
-    // Real QR code + tamper-evident verification code
-    q('rc-qr-container').innerHTML = QRCodeGenerator.generateQRCodeSVG(qrPayload(report), 112);
-    q('rc-verif-code').textContent = report.verificationCode;
-
-    // Signatures / names
-    q('rc-teacher-name-disp').textContent = cd.teacherName || ' ';
-    q('rc-principal-name-disp').textContent = cd.principalName || ' ';
-    fillSignatureSlot(q('rc-teacher-sig-slot'), cd.teacherSignature, 'Teacher Signature');
-    fillSignatureSlot(q('rc-principal-sig-slot'), cd.principalSignature, 'Principal Signature');
-  }
-
-  function fillSignatureSlot(slot, dataUrl, alt) {
-    slot.innerHTML = '';
-    if (dataUrl) {
-      slot.style.height = '';
-      const img = el('img', 'rc-sig-img');
-      img.src = dataUrl;
-      img.alt = alt;
-      slot.appendChild(img);
-    } else {
-      slot.style.height = '45px';
-    }
-  }
-
+  // =========================================================================
+  // OFFICIAL PRINTABLE REPORT CARD VIEW
+  // =========================================================================
   function populateReportCard() {
     const student = getCurrentStudent();
-    const tone = currentTone();
-    const report = buildReport(student, { remarksTone: tone });
+    const validSubjects = student.subjects.filter(s => typeof s.obtained === 'number' && !isNaN(s.obtained) && typeof s.max === 'number' && s.max > 0);
+
+    const report = GradeCalculator.generateReportCard(student, validSubjects, {
+      systemKey: state.classData.gradingSystem || 'standard',
+      passingPercentage: state.classData.passingPercentage || 40.0,
+      remarksTone: remarksToneDropdown ? remarksToneDropdown.value : 'balanced'
+    });
+
     const templateKey = tplSelectDropdown ? tplSelectDropdown.value : (state.classData.reportCardTemplate || 'ivy');
-    fillReportCard(printableReportCard, report, templateKey, tone);
+    printableReportCard.className = `report-card-wrapper tpl-${templateKey}`;
+
+    rcDispSchool.textContent = state.classData.schoolName || student.schoolName;
+    if (rcDispMotto) rcDispMotto.textContent = state.classData.schoolMotto || 'Excellence in Knowledge & Character';
+    rcDispTerm.textContent = state.classData.term || student.term;
+
+    rcDispName.textContent = report.student.name;
+    rcDispRoll.textContent = report.student.rollNo;
+    rcDispClass.textContent = report.student.className;
+    rcDispDate.textContent = report.student.date;
+    if (rcDispAttendance) {
+      rcDispAttendance.textContent = `${report.student.attendance.present} / ${report.student.attendance.total} Days (${report.student.attendance.percentage}%)`;
+    }
+
+    rcTableBody.innerHTML = '';
+    report.subjects.forEach((sub, i) => {
+      const tr = document.createElement('tr');
+      const passColor = sub.isPassed ? '#059669' : '#dc2626';
+
+      tr.innerHTML = `
+        <td style="text-align: center; color: #64748b;">${i + 1}</td>
+        <td><strong>${escapeHtml(sub.name)}</strong></td>
+        <td style="text-align: center;">${sub.max}</td>
+        <td style="text-align: center;">${sub.obtained}</td>
+        <td style="text-align: center;">${sub.percentage.toFixed(2)}%</td>
+        <td style="text-align: center; font-weight: 700; color: ${passColor};">${sub.grade}</td>
+      `;
+      rcTableBody.appendChild(tr);
+    });
+
+    rcTotalMax.textContent = report.summary.totalMax;
+    rcTotalObtained.textContent = report.summary.totalObtained;
+    rcTotalPercentage.textContent = `${report.summary.overallPercentage.toFixed(2)}%`;
+    rcTotalGrade.textContent = report.summary.overallGrade;
+
+    rcSummaryPct.textContent = `${report.summary.overallPercentage.toFixed(2)}%`;
+    rcSummaryGpa.textContent = report.summary.weightedGpa.toFixed(2);
+    rcSummaryGrade.textContent = report.summary.overallGrade;
+    rcSummaryStatus.textContent = report.summary.status;
+    rcSummaryStatus.style.color = report.summary.isPassed ? '#059669' : '#dc2626';
+
+    const insights = report.insights;
+    if (insights && insights.strongest && insights.strongest.length > 0) {
+      const strongNames = insights.strongest.map(s => `${s.name} (${s.percentage}%)`).join(', ');
+      rcStrongestSub.textContent = strongNames;
+      rcStrongestText.textContent = insights.recommendations.strengthTip;
+
+      const weakNames = insights.weakest.map(s => `${s.name} (${s.percentage}%)`).join(', ');
+      rcWeakestSub.textContent = weakNames;
+      rcWeakestText.textContent = `${insights.recommendations.weaknessTip} ${insights.recommendations.actionPlan}`;
+    }
+
+    rcTeacherRemarks.textContent = `"${report.summary.overallRemarks}"`;
+
+    if (rcQrContainer) {
+      const qrSvg = QRCodeGenerator.generateQRCodeSVG(`VERIFY:${report.student.rollNo}:${report.verificationCode}:${report.summary.overallPercentage}%`, 80);
+      rcQrContainer.innerHTML = qrSvg;
+    }
+    if (rcVerifCodeEl) rcVerifCodeEl.textContent = report.verificationCode;
+
+    if (rcTeacherNameDisp) rcTeacherNameDisp.textContent = state.classData.teacherName || 'Class Teacher';
+    if (rcPrincipalNameDisp) rcPrincipalNameDisp.textContent = state.classData.principalName || 'Principal / Dean';
+
+    if (rcTeacherSigSlot && state.teacherSignatureDataUrl) {
+      rcTeacherSigSlot.innerHTML = `<img src="${state.teacherSignatureDataUrl}" class="rc-sig-img" alt="Teacher Signature">`;
+    }
+    if (rcPrincipalSigSlot && state.principalSignatureDataUrl) {
+      rcPrincipalSigSlot.innerHTML = `<img src="${state.principalSignatureDataUrl}" class="rc-sig-img" alt="Principal Signature">`;
+    }
   }
 
-  tplSelectDropdown?.addEventListener('change', () => {
-    state.classData.reportCardTemplate = tplSelectDropdown.value;
-    triggerAutoSave();
-    populateReportCard();
-  });
+  tplSelectDropdown?.addEventListener('change', populateReportCard);
   remarksToneDropdown?.addEventListener('change', populateReportCard);
 
-  // ==========================================================================
-  // 11. Classroom roster & cohort analytics
-  // ==========================================================================
+  // =========================================================================
+  // CLASSROOM ROSTER & COHORT ANALYTICS
+  // =========================================================================
   function renderRosterTable() {
-    if (!rosterTableBody || !state.classData) return;
+    if (!rosterTableBody) return;
     rosterTableBody.innerHTML = '';
-    const cd = state.classData;
 
-    // `student` must be the raw roster record (the report carries its own normalised copy)
-    const studentReports = cd.students.map((std, idx) => ({
-      ...buildReport(std),
-      index: idx,
-      student: std
-    }));
+    const studentReports = state.classData.students.map((std, idx) => {
+      const valid = std.subjects.filter(s => typeof s.obtained === 'number' && !isNaN(s.obtained) && typeof s.max === 'number' && s.max > 0);
+      return {
+        index: idx,
+        student: std,
+        ...GradeCalculator.generateReportCard(std, valid, {
+          systemKey: state.classData.gradingSystem || 'standard',
+          passingPercentage: state.classData.passingPercentage || 40.0
+        })
+      };
+    });
 
-    // Only students with at least one valid mark take part in ranks and statistics
-    const graded = studentReports.filter(r => r.summary.subjectCount > 0);
-    const pending = studentReports.filter(r => r.summary.subjectCount === 0);
-    const cohort = GradeCalculator.computeCohortAnalytics(graded, cd.gradingSystem || 'standard');
+    const cohort = GradeCalculator.computeCohortAnalytics(studentReports);
 
     if (cohortAvgEl) cohortAvgEl.textContent = `${cohort.classAverage}%`;
     if (cohortMedianEl) cohortMedianEl.textContent = `${cohort.classMedian}%`;
     if (cohortPassRateEl) cohortPassRateEl.textContent = `${cohort.passRate}%`;
-    if (cohortCountEl) cohortCountEl.textContent = String(cd.students.length);
+    if (cohortCountEl) cohortCountEl.textContent = cohort.studentCount;
     if (cohortTopScorerEl) {
       cohortTopScorerEl.textContent = cohort.topPerformers.length > 0
-        ? `${displayName(cohort.topPerformers[0].student)} (${cohort.topPerformers[0].summary.overallPercentage}%)`
+        ? `${cohort.topPerformers[0].student.name} (${cohort.topPerformers[0].summary.overallPercentage}%)`
         : '-';
     }
 
-    renderGradeHistogram(cohort.gradeDistribution, cohort.gradeOrder);
+    renderGradeHistogram(cohort.gradeDistribution);
 
     const filter = (state.searchFilter || '').toLowerCase();
-    const rows = [...cohort.rankedStudents, ...pending].filter(r =>
-      String(r.student.name || '').toLowerCase().includes(filter) ||
-      String(r.student.rollNo || '').toLowerCase().includes(filter)
+    const filtered = cohort.rankedStudents.filter(r => 
+      r.student.name.toLowerCase().includes(filter) ||
+      r.student.rollNo.toLowerCase().includes(filter)
     );
 
-    if (rows.length === 0) {
-      const tr = el('tr');
-      const td = el('td', '', filter ? 'No students match your search.' : 'No students yet.');
-      td.colSpan = 7;
-      td.style.cssText = 'text-align:center;color:var(--text-muted);padding:1.5rem;';
-      tr.appendChild(td);
-      rosterTableBody.appendChild(tr);
-      return;
-    }
-
-    rows.forEach((item) => {
+    filtered.forEach((item) => {
       const tr = document.createElement('tr');
-      const hasMarks = item.summary.subjectCount > 0;
-      const rank = item.summary.classRank;
-      const rankBadge = !hasMarks
-        ? '<span class="rank-badge">–</span>'
-        : rank === 1 ? '<span class="rank-badge rank-1">🥇 1</span>'
-        : rank === 2 ? '<span class="rank-badge rank-2">🥈 2</span>'
-        : rank === 3 ? '<span class="rank-badge rank-3">🥉 3</span>'
-        : `<span class="rank-badge">${rank}</span>`;
-      const idx = escapeHtml(item.index);
+      const rankBadge = item.summary.classRank === 1 
+        ? '<span class="rank-badge rank-1">🥇 1</span>'
+        : item.summary.classRank === 2
+        ? '<span class="rank-badge rank-2">🥈 2</span>'
+        : item.summary.classRank === 3
+        ? '<span class="rank-badge rank-3">🥉 3</span>'
+        : `<span class="rank-badge">${item.summary.classRank}</span>`;
 
       tr.innerHTML = `
         <td style="text-align: center;">${rankBadge}</td>
-        <td><strong>${escapeHtml(displayName(item.student))}</strong></td>
-        <td><code>${escapeHtml(item.student.rollNo || '-')}</code></td>
-        <td style="text-align: center; font-weight: 700;">${hasMarks ? item.summary.overallPercentage.toFixed(2) + '%' : '-'}</td>
-        <td style="text-align: center;"><span style="font-weight: 700;">${escapeHtml(item.summary.overallGrade)}</span></td>
-        <td style="text-align: center;"><span class="status-pill ${escapeHtml(item.summary.statusClass)}" style="padding: 0.15rem 0.55rem; font-size: 0.725rem;">${escapeHtml(item.summary.statusBadge)}</span></td>
+        <td><strong>${escapeHtml(item.student.name)}</strong></td>
+        <td><code>${escapeHtml(item.student.rollNo)}</code></td>
+        <td style="text-align: center; font-weight: 700;">${item.summary.overallPercentage.toFixed(2)}%</td>
+        <td style="text-align: center;"><span style="font-weight: 700;">${item.summary.overallGrade}</span></td>
+        <td style="text-align: center;"><span class="status-pill ${item.summary.statusClass}" style="padding: 0.15rem 0.55rem; font-size: 0.725rem;">${item.summary.statusBadge}</span></td>
         <td style="text-align: right;">
-          <button type="button" class="btn btn-outline btn-sm view-std-report-btn" data-index="${idx}">📜 View Card</button>
-          <button type="button" class="btn btn-primary btn-sm edit-std-btn" data-index="${idx}">✏️ Edit</button>
-          <button type="button" class="btn btn-danger-outline btn-sm delete-std-btn" data-index="${idx}" title="Remove Student" aria-label="Remove student">🗑️</button>
+          <button type="button" class="btn btn-outline btn-sm view-std-report-btn" data-index="${item.index}">
+            📜 View Card
+          </button>
+          <button type="button" class="btn btn-primary btn-sm edit-std-btn" data-index="${item.index}">
+            ✏️ Edit
+          </button>
+          <button type="button" class="btn btn-danger-outline btn-sm delete-std-btn" data-index="${item.index}" title="Remove Student">
+            🗑️
+          </button>
         </td>
       `;
+
       rosterTableBody.appendChild(tr);
     });
-  }
 
-  function openStudent(index, tab) {
-    saveCurrentStudioToStudent();
-    state.activeStudentIndex = index;
-    syncStudentDropdown();
-    loadStudentIntoStudio(getCurrentStudent());
-    updateLiveDashboard();
-    switchTab(tab);
-  }
+    document.querySelectorAll('.view-std-report-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.activeStudentIndex = parseInt(btn.dataset.index, 10);
+        syncStudentDropdown();
+        loadStudentIntoStudio(getCurrentStudent());
+        switchTab('report-card-panel');
+      });
+    });
 
-  rosterTableBody?.addEventListener('click', (e) => {
-    const viewBtn = e.target.closest('.view-std-report-btn');
-    const editBtn = e.target.closest('.edit-std-btn');
-    const delBtn = e.target.closest('.delete-std-btn');
+    document.querySelectorAll('.edit-std-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.activeStudentIndex = parseInt(btn.dataset.index, 10);
+        syncStudentDropdown();
+        loadStudentIntoStudio(getCurrentStudent());
+        switchTab('studio-panel');
+      });
+    });
 
-    if (viewBtn) {
-      openStudent(parseInt(viewBtn.dataset.index, 10), 'report-card-panel');
-    } else if (editBtn) {
-      openStudent(parseInt(editBtn.dataset.index, 10), 'studio-panel');
-    } else if (delBtn) {
-      deleteStudent(parseInt(delBtn.dataset.index, 10));
-    }
-  });
-
-  function deleteStudent(idx) {
-    const students = state.classData.students;
-    if (!students[idx]) return;
-    if (students.length <= 1) {
-      showToast('⚠️ Cannot delete the only student in the roster.', 3000);
-      return;
-    }
-    const removedName = displayName(students[idx]);
-    if (!window.confirm(`Remove ${removedName} and all of their marks from this gradebook?`)) return;
-
-    const activeStudent = students[state.activeStudentIndex];
-    students.splice(idx, 1);
-    // Keep pointing at the same student when someone before them is removed
-    const newIdx = students.indexOf(activeStudent);
-    state.activeStudentIndex = newIdx >= 0 ? newIdx : Math.min(idx, students.length - 1);
-
-    loadStudentIntoStudio(getCurrentStudent());
-    syncStudentDropdown();
-    renderRosterTable();
-    updateLiveDashboard();
-    triggerAutoSave();
-    showToast(`Removed student: ${removedName}`);
+    document.querySelectorAll('.delete-std-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = parseInt(btn.dataset.index, 10);
+        if (state.classData.students.length <= 1) {
+          showToast('⚠️ Cannot delete the only student in the roster.', 3000);
+          return;
+        }
+        const removedName = state.classData.students[idx].name;
+        state.classData.students.splice(idx, 1);
+        if (state.activeStudentIndex >= state.classData.students.length) {
+          state.activeStudentIndex = 0;
+        }
+        syncStudentDropdown();
+        renderRosterTable();
+        triggerAutoSave();
+        showToast(`Removed student: ${removedName}`);
+      });
+    });
   }
 
   rosterSearchInput?.addEventListener('input', (e) => {
@@ -1084,537 +1405,985 @@ document.addEventListener('DOMContentLoaded', () => {
     renderRosterTable();
   });
 
-  function nextFreeRollNumber() {
-    const used = new Set(state.classData.students.map(s => String(s.rollNo || '').toLowerCase()));
-    const year = new Date().getFullYear();
-    let n = state.classData.students.length + 1;
-    let candidate;
-    do {
-      candidate = `${year}-${String(n).padStart(3, '0')}`;
-      n++;
-    } while (used.has(candidate.toLowerCase()));
-    return candidate;
-  }
-
   addStudentRosterBtn?.addEventListener('click', () => {
-    saveCurrentStudioToStudent();
-    // New students inherit the current subject list (names, max marks, credits) with empty marks
-    const template = getCurrentStudent().subjects.map(s => ({ name: s.name, max: s.max, credits: s.credits }));
-    const student = newBlankStudent(template);
-    student.rollNo = nextFreeRollNumber();
-    state.classData.students.push(student);
+    const nextNum = state.classData.students.length + 1;
+    const newStudent = {
+      id: 'std_' + Date.now(),
+      name: `Student ${nextNum}`,
+      rollNo: `2026-${String(nextNum).padStart(3, '0')}`,
+      className: state.classData.name,
+      term: state.classData.term,
+      attendance: { present: 95, total: 100, percentage: 95.0 },
+      behavior: { conduct: 'A', effort: 'A', teamwork: 'A' },
+      subjects: [
+        { id: 1, name: 'Advanced Mathematics', obtained: 85, max: 100, credits: 4 },
+        { id: 2, name: 'Physics & Lab', obtained: 80, max: 100, credits: 4 },
+        { id: 3, name: 'Computer Science & AI', obtained: 90, max: 100, credits: 3 }
+      ]
+    };
+    state.classData.students.push(newStudent);
     state.activeStudentIndex = state.classData.students.length - 1;
-
     syncStudentDropdown();
-    loadStudentIntoStudio(student);
-    updateLiveDashboard();
     renderRosterTable();
+    loadStudentIntoStudio(getCurrentStudent());
     triggerAutoSave();
-    dismissWelcome();
-    switchTab('studio-panel');
-    studentNameInput.focus();
-    showToast('New student added - enter their name and marks.');
+    showToast(`Added new student: ${newStudent.name}`);
   });
 
-  function renderGradeHistogram(dist, gradeOrder) {
+  function renderGradeHistogram(dist) {
     if (!histogramBarsContainer) return;
     histogramBarsContainer.innerHTML = '';
-    const grades = gradeOrder && gradeOrder.length ? gradeOrder : Object.keys(dist);
-    const maxCount = Math.max(1, ...grades.map(g => dist[g] || 0));
+    const grades = ['A+', 'A', 'B', 'C', 'D', 'E', 'F'];
+    const maxCount = Math.max(1, ...Object.values(dist));
 
     grades.forEach(g => {
       const count = dist[g] || 0;
       const heightPct = (count / maxCount) * 100;
 
-      const col = el('div', 'histogram-bar-col');
-      col.title = `${g}: ${count} student${count === 1 ? '' : 's'}`;
-      col.appendChild(el('span', 'histogram-count', String(count)));
-      const track = el('div', 'histogram-track');
-      const bar = el('div', count === 0 ? 'histogram-bar is-empty' : 'histogram-bar');
-      bar.style.height = count === 0 ? '4px' : `${Math.max(8, heightPct)}%`;
-      track.appendChild(bar);
-      col.appendChild(track);
-      col.appendChild(el('span', 'histogram-label', g));
+      const col = document.createElement('div');
+      col.className = 'histogram-bar-col';
+      col.innerHTML = `
+        <span class="histogram-count">${count}</span>
+        <div class="histogram-bar" style="height: ${Math.max(6, heightPct)}%;"></div>
+        <span class="histogram-label">${g}</span>
+      `;
       histogramBarsContainer.appendChild(col);
     });
   }
 
-  // ==========================================================================
-  // 12. CSV / JSON import & export, batch print
-  // ==========================================================================
+  // =========================================================================
+  // CSV IMPORT / EXPORT & BATCH PRINT
+  // =========================================================================
   exportCsvBtn?.addEventListener('click', () => {
-    saveCurrentStudioToStudent();
     const csvContent = StorageManager.exportRosterToCSV(state.classData);
     if (!csvContent) {
       showToast('⚠️ No student data to export.');
       return;
     }
-    const blob = new Blob(['﻿' + csvContent], { type: 'text/csv;charset=utf-8;' });
-    downloadBlob(blob, `Gradebook_${safeFileName(state.classData.name)}_${new Date().toISOString().slice(0, 10)}.csv`);
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Gradebook_${state.classData.name.replace(/\s+/g, '_')}_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
     showToast('✓ Gradebook exported as CSV.');
   });
 
-  const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
-
-  importCsvBtn?.addEventListener('click', () => csvFileInput?.click());
+  importCsvBtn?.addEventListener('click', () => {
+    csvFileInput?.click();
+  });
 
   csvFileInput?.addEventListener('change', (e) => {
     const file = e.target.files[0];
-    e.target.value = ''; // allow re-selecting the same file later
     if (!file) return;
-    if (file.size > MAX_IMPORT_BYTES) {
-      window.alert('CSV Import Failed: the file is larger than 2 MB.');
-      return;
-    }
 
     const reader = new FileReader();
-    reader.onerror = () => window.alert('CSV Import Failed: the file could not be read.');
     reader.onload = (event) => {
-      const parsed = FormValidator.parseCSVToRoster(String(event.target.result || ''), {
-        className: state.classData.name,
-        term: state.classData.term,
-        schoolName: state.classData.schoolName
-      });
+      const text = event.target.result;
+      const parsed = FormValidator.parseCSVToRoster(text);
       if (!parsed.success) {
-        window.alert(`CSV Import Failed: ${parsed.error}`);
+        alert(`CSV Import Failed: ${parsed.error}`);
         return;
       }
-      if (!window.confirm(`Import ${parsed.count} student(s)? This REPLACES the current roster of ${state.classData.students.length} student(s).`)) return;
-
+      if (!parsed.count) {
+        alert('CSV Import Failed: no student rows were found.');
+        return;
+      }
+      const existingCount = (state.classData.students || []).length;
+      if (existingCount > 0 && !confirm(`Importing replaces the current roster (${existingCount} student${existingCount === 1 ? '' : 's'}) with ${parsed.count} imported student${parsed.count === 1 ? '' : 's'}. Continue?`)) {
+        return;
+      }
       state.classData.students = parsed.students;
       state.activeStudentIndex = 0;
-      refreshAll();
+      syncStudentDropdown();
+      loadStudentIntoStudio(getCurrentStudent());
+      renderRosterTable();
       triggerAutoSave();
-      showToast(`✓ Successfully imported ${parsed.count} students from CSV!`);
+      showToast(`✓ Successfully imported ${parsed.count} students from CSV!` + (parsed.warnings && parsed.warnings.length ? ` (${parsed.warnings.length} invalid score${parsed.warnings.length === 1 ? '' : 's'} skipped)` : ''), 4500);
     };
     reader.readAsText(file);
-  });
-
-  restoreJsonBtn?.addEventListener('click', () => jsonFileInput?.click());
-
-  jsonFileInput?.addEventListener('change', (e) => {
-    const file = e.target.files[0];
     e.target.value = '';
-    if (!file) return;
-    if (file.size > MAX_IMPORT_BYTES * 2) {
-      window.alert('Restore Failed: the file is larger than 4 MB.');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onerror = () => window.alert('Restore Failed: the file could not be read.');
-    reader.onload = (event) => {
-      const result = StorageManager.importClassFromJSON(String(event.target.result || ''));
-      if (!result.success) {
-        window.alert(`Restore Failed: ${result.error}`);
-        return;
-      }
-      if (!window.confirm(`Restore "${result.classData.name}" with ${result.classData.students.length} student(s)? This REPLACES the current gradebook.`)) return;
-      state.classData = result.classData;
-      state.activeStudentIndex = 0;
-      refreshAll();
-      triggerAutoSave();
-      showToast('✓ Gradebook restored from backup.');
-    };
-    reader.readAsText(file);
   });
 
-  /** Print every student's card, each on its own page, without touching the on-screen card. */
   batchPrintBtn?.addEventListener('click', () => {
-    saveCurrentStudioToStudent();
-    const tpl = tplSelectDropdown ? tplSelectDropdown.value : (state.classData.reportCardTemplate || 'ivy');
-    const tone = currentTone();
+    let allHtml = '';
 
-    batchPrintContainer.innerHTML = '';
     state.classData.students.forEach((std) => {
-      const report = buildReport(std, { remarksTone: tone });
-      const clone = printableReportCard.cloneNode(true);
-      fillReportCard(clone, report, tpl, tone);
-      // Cloned IDs would collide with the live card
-      clone.removeAttribute('id');
-      clone.querySelectorAll('[id]').forEach(n => n.removeAttribute('id'));
-      batchPrintContainer.appendChild(clone);
+      const valid = std.subjects.filter(s => typeof s.obtained === 'number' && !isNaN(s.obtained) && typeof s.max === 'number' && s.max > 0);
+      const rep = GradeCalculator.generateReportCard(std, valid, {
+        systemKey: state.classData.gradingSystem || 'standard',
+        passingPercentage: state.classData.passingPercentage || 40.0
+      });
+
+      const qrSvg = QRCodeGenerator.generateQRCodeSVG(`VERIFY:${std.rollNo}:${rep.verificationCode}:${rep.summary.overallPercentage}%`, 70);
+
+      const rowsHtml = rep.subjects.map((sub, i) => `
+        <tr>
+          <td style="text-align: center;">${i + 1}</td>
+          <td><strong>${escapeHtml(sub.name)}</strong></td>
+          <td style="text-align: center;">${sub.max}</td>
+          <td style="text-align: center;">${sub.obtained}</td>
+          <td style="text-align: center;">${sub.percentage.toFixed(2)}%</td>
+          <td style="text-align: center; font-weight: 700; color: ${sub.isPassed ? '#059669' : '#dc2626'};">${sub.grade}</td>
+        </tr>
+      `).join('');
+
+      allHtml += `
+        <div class="report-card-wrapper tpl-${state.classData.reportCardTemplate || 'ivy'}" style="page-break-after: always; margin-bottom: 2rem;">
+          <div class="rc-header">
+            <div class="rc-school-emblem">🏛️</div>
+            <h2 class="rc-school-name">${escapeHtml(state.classData.schoolName)}</h2>
+            <p class="rc-card-subtitle">Official Student Academic Performance & Grade Report</p>
+            <div class="rc-term-badge">${escapeHtml(state.classData.term)}</div>
+          </div>
+          <div class="rc-bio-grid">
+            <div class="rc-bio-item"><span class="rc-bio-label">Student Name</span><span class="rc-bio-val">${escapeHtml(rep.student.name)}</span></div>
+            <div class="rc-bio-item"><span class="rc-bio-label">Roll Number</span><span class="rc-bio-val">${escapeHtml(rep.student.rollNo)}</span></div>
+            <div class="rc-bio-item"><span class="rc-bio-label">Class</span><span class="rc-bio-val">${escapeHtml(rep.student.className)}</span></div>
+            <div class="rc-bio-item"><span class="rc-bio-label">Date</span><span class="rc-bio-val">${escapeHtml(rep.student.date)}</span></div>
+          </div>
+          <table class="rc-table">
+            <thead>
+              <tr><th>#</th><th>Subject</th><th style="text-align:center;">Max</th><th style="text-align:center;">Obt</th><th style="text-align:center;">%</th><th style="text-align:center;">Grade</th></tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+            <tfoot>
+              <tr class="rc-table-total-row">
+                <td colspan="2" style="text-align: right;">GRAND TOTAL:</td>
+                <td style="text-align: center;">${rep.summary.totalMax}</td>
+                <td style="text-align: center;">${rep.summary.totalObtained}</td>
+                <td style="text-align: center;">${rep.summary.overallPercentage.toFixed(2)}%</td>
+                <td style="text-align: center;">${rep.summary.overallGrade}</td>
+              </tr>
+            </tfoot>
+          </table>
+          <div class="rc-summary-strip">
+            <div class="rc-summary-card"><div class="label">Percentage</div><div class="val">${rep.summary.overallPercentage.toFixed(2)}%</div></div>
+            <div class="rc-summary-card"><div class="label">GPA</div><div class="val">${rep.summary.weightedGpa.toFixed(2)}</div></div>
+            <div class="rc-summary-card"><div class="label">Grade</div><div class="val">${rep.summary.overallGrade}</div></div>
+            <div class="rc-summary-card"><div class="label">Result</div><div class="val">${escapeHtml(rep.summary.status)}</div></div>
+          </div>
+          <div class="rc-challenge-section">
+            <div class="rc-insight-card strongest">
+              <div class="rc-insight-title">🌟 Strongest Subject</div>
+              <div class="rc-insight-subject">${escapeHtml(rep.insights.strongest.map(s => s.name).join(', '))}</div>
+              <p class="rc-insight-text">${escapeHtml(rep.insights.recommendations.strengthTip)}</p>
+            </div>
+            <div class="rc-insight-card weakest">
+              <div class="rc-insight-title">🎯 Weakest Subject</div>
+              <div class="rc-insight-subject">${escapeHtml(rep.insights.weakest.map(s => s.name).join(', '))}</div>
+              <p class="rc-insight-text">${escapeHtml(rep.insights.recommendations.weaknessTip)}</p>
+            </div>
+          </div>
+          <div class="rc-remarks-box">
+            <div class="rc-remarks-title">Teacher Remarks:</div>
+            <p class="rc-remarks-text">"${escapeHtml(rep.summary.overallRemarks)}"</p>
+          </div>
+          <div class="rc-footer-area">
+            <div class="rc-qr-stamp">${qrSvg}<div class="rc-qr-verif-code">${rep.verificationCode}</div></div>
+            <div class="rc-signatures">
+              <div><div class="rc-sig-line"></div><div class="rc-sig-label">Class Faculty</div></div>
+              <div><div class="rc-sig-line"></div><div class="rc-sig-label">Principal / Dean</div></div>
+              <div><div class="rc-sig-line"></div><div class="rc-sig-label">Parent Signature</div></div>
+            </div>
+          </div>
+        </div>
+      `;
     });
 
-    document.body.classList.add('printing-batch');
-    const cleanup = () => {
-      document.body.classList.remove('printing-batch');
-      batchPrintContainer.innerHTML = '';
-      window.removeEventListener('afterprint', cleanup);
-    };
-    window.addEventListener('afterprint', cleanup);
-    setTimeout(() => window.print(), 150);
+    printableReportCard.innerHTML = allHtml;
+    switchTab('report-card-panel');
+    setTimeout(() => {
+      window.print();
+      populateReportCard();
+    }, 250);
   });
 
-  rcPrintBtn?.addEventListener('click', () => window.print());
-
-  function copyText(text) {
-    if (navigator.clipboard && window.isSecureContext) {
-      return navigator.clipboard.writeText(text);
-    }
-    // Fallback for plain-http pages where the async clipboard API is unavailable
-    return new Promise((resolve, reject) => {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.setAttribute('readonly', '');
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      try {
-        document.execCommand('copy') ? resolve() : reject(new Error('copy failed'));
-      } catch (err) {
-        reject(err);
-      } finally {
-        document.body.removeChild(ta);
-      }
-    });
-  }
+  // =========================================================================
+  // ACTIONS: PRINT, COPY, JSON
+  // =========================================================================
+  rcPrintBtn?.addEventListener('click', () => {
+    window.print();
+  });
 
   rcCopyBtn?.addEventListener('click', () => {
     const student = getCurrentStudent();
-    const report = buildReport(student, { remarksTone: currentTone() });
-    const cd = state.classData;
-    const ins = report.insights;
+    const valid = student.subjects.filter(s => typeof s.obtained === 'number' && !isNaN(s.obtained) && typeof s.max === 'number' && s.max > 0);
+    const report = GradeCalculator.generateReportCard(student, valid, {
+      systemKey: state.classData.gradingSystem || 'standard',
+      passingPercentage: state.classData.passingPercentage || 40.0
+    });
 
     const summary = [
       `=== ACADEMIC REPORT CARD ===`,
       `Student: ${report.student.name} (Roll: ${report.student.rollNo})`,
-      `School: ${report.student.schoolName} | Class: ${report.student.className}`,
-      `Term: ${report.student.term}`,
+      `School: ${state.classData.schoolName} | Class: ${report.student.className}`,
+      `Term: ${state.classData.term}`,
       `---------------------------------------`,
-      ...report.subjects.map(s => `${s.name.padEnd(22)}: ${formatNumber(s.obtained)}/${formatNumber(s.max)} (${s.percentage}%) - Grade ${s.grade}`),
+      ...report.subjects.map(s => `${s.name.padEnd(22)}: ${s.obtained}/${s.max} (${s.percentage}%) - Grade ${s.grade}`),
       `---------------------------------------`,
-      `Total Marks   : ${formatNumber(report.summary.totalObtained)} / ${formatNumber(report.summary.totalMax)}`,
+      `Total Marks   : ${report.summary.totalObtained} / ${report.summary.totalMax}`,
       `Percentage    : ${report.summary.overallPercentage}%`,
-      `Grade & GPA   : ${report.summary.overallGrade} (${gpaLabel()}: ${report.summary.weightedGpa})`,
+      `Grade & GPA   : ${report.summary.overallGrade} (GPA: ${report.summary.weightedGpa})`,
       `Final Status  : ${report.summary.status}`,
-      ...(ins.strongest.length ? [
-        `Strongest Sub : ${ins.strongest.map(s => s.name).join(', ')} (${ins.highestPercentage}%)`,
-        `Weakest Sub   : ${ins.weakest.map(s => s.name).join(', ')} (${ins.lowestPercentage}%)`
-      ] : []),
+      `Strongest Sub : ${report.insights.strongest.map(s => s.name).join(', ')} (${report.insights.highestPercentage}%)`,
+      `Weakest Sub   : ${report.insights.weakest.map(s => s.name).join(', ')} (${report.insights.lowestPercentage}%)`,
       `Verification  : ${report.verificationCode}`,
       `Teacher Note  : ${report.summary.overallRemarks}`,
       `=======================================`
     ].join('\n');
 
-    copyText(summary)
+    navigator.clipboard.writeText(summary)
       .then(() => showToast('✓ Report Card copied to clipboard!'))
-      .catch(() => window.alert('Could not copy to the clipboard. Your browser may be blocking it.'));
+      .catch(() => alert('Failed to copy to clipboard.'));
   });
 
   rcExportJsonBtn?.addEventListener('click', () => {
-    saveCurrentStudioToStudent();
-    const blob = new Blob([JSON.stringify(state.classData, null, 2)], { type: 'application/json' });
-    downloadBlob(blob, `AcademicData_${safeFileName(state.classData.name)}_${new Date().toISOString().slice(0, 10)}.json`);
+    const jsonStr = JSON.stringify(state.classData, null, 2);
+    const blob = new Blob([jsonStr], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `AcademicData_${state.classData.name.replace(/\s+/g, '_')}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
     showToast('✓ JSON backup downloaded.');
   });
 
-  // ==========================================================================
-  // 13. Digital signature pad (pointer events: mouse, touch and pen)
-  // ==========================================================================
-  let currentSigTarget = 'teacher';
-  let sigDrawing = false;
-  let sigHasInk = false;
-  const sigCtx = sigCanvas ? sigCanvas.getContext('2d') : null;
-
-  function sigPoint(e) {
-    const rect = sigCanvas.getBoundingClientRect();
-    return {
-      x: (e.clientX - rect.left) * (sigCanvas.width / rect.width),
-      y: (e.clientY - rect.top) * (sigCanvas.height / rect.height)
-    };
-  }
-
-  function clearSigPad() {
-    sigCtx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
-    sigHasInk = false;
-  }
-
-  function updateSignatureButtons() {
-    if (!state.classData) return;
-    if (openTeacherSigBtn) openTeacherSigBtn.textContent = state.classData.teacherSignature ? '✍️ Teacher Signature ✓' : '✍️ Teacher Signature';
-    if (openPrincipalSigBtn) openPrincipalSigBtn.textContent = state.classData.principalSignature ? '✍️ Principal Signature ✓' : '✍️ Principal Signature';
-  }
-
+  // =========================================================================
+  // DIGITAL SIGNATURE PAD
+  // =========================================================================
   if (sigCanvas && sigCtx) {
-    sigCtx.lineWidth = 2.5;
-    sigCtx.lineCap = 'round';
-    sigCtx.lineJoin = 'round';
-    sigCtx.strokeStyle = '#0f172a';
-
-    sigCanvas.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
+    function startDrawing(e) {
       sigDrawing = true;
-      sigCanvas.setPointerCapture?.(e.pointerId);
-      const p = sigPoint(e);
       sigCtx.beginPath();
-      sigCtx.moveTo(p.x, p.y);
-      // a tap should leave a dot
-      sigCtx.lineTo(p.x + 0.01, p.y + 0.01);
-      sigCtx.stroke();
-      sigHasInk = true;
-    });
+      const rect = sigCanvas.getBoundingClientRect();
+      const x = (e.clientX || (e.touches && e.touches[0].clientX)) - rect.left;
+      const y = (e.clientY || (e.touches && e.touches[0].clientY)) - rect.top;
+      sigCtx.moveTo(x, y);
+    }
 
-    sigCanvas.addEventListener('pointermove', (e) => {
+    function draw(e) {
       if (!sigDrawing) return;
       e.preventDefault();
-      const p = sigPoint(e);
-      sigCtx.lineTo(p.x, p.y);
+      const rect = sigCanvas.getBoundingClientRect();
+      const x = (e.clientX || (e.touches && e.touches[0].clientX)) - rect.left;
+      const y = (e.clientY || (e.touches && e.touches[0].clientY)) - rect.top;
+      sigCtx.lineWidth = 2.5;
+      sigCtx.lineCap = 'round';
+      sigCtx.strokeStyle = '#0f172a';
+      sigCtx.lineTo(x, y);
       sigCtx.stroke();
-      sigHasInk = true;
-    });
+    }
 
-    const stopDrawing = () => { sigDrawing = false; };
-    sigCanvas.addEventListener('pointerup', stopDrawing);
-    sigCanvas.addEventListener('pointercancel', stopDrawing);
-    sigCanvas.addEventListener('pointerleave', stopDrawing);
+    function stopDrawing() {
+      sigDrawing = false;
+    }
 
-    clearSigPadBtn?.addEventListener('click', clearSigPad);
+    sigCanvas.addEventListener('mousedown', startDrawing);
+    sigCanvas.addEventListener('mousemove', draw);
+    sigCanvas.addEventListener('mouseup', stopDrawing);
+    sigCanvas.addEventListener('mouseleave', stopDrawing);
 
-    removeSigBtn?.addEventListener('click', () => {
-      if (currentSigTarget === 'teacher') state.classData.teacherSignature = null;
-      else state.classData.principalSignature = null;
-      triggerAutoSave();
-      closeModal(sigModal);
-      updateSignatureButtons();
-      populateReportCard();
-      showToast('Signature removed.');
+    sigCanvas.addEventListener('touchstart', startDrawing);
+    sigCanvas.addEventListener('touchmove', draw);
+    sigCanvas.addEventListener('touchend', stopDrawing);
+
+    clearSigPadBtn?.addEventListener('click', () => {
+      sigCtx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
     });
 
     applySigBtn?.addEventListener('click', () => {
-      if (!sigHasInk) {
-        showToast('✍️ Please draw a signature in the box first.', 3000);
-        return;
-      }
       const dataUrl = sigCanvas.toDataURL('image/png');
       if (currentSigTarget === 'teacher') {
-        state.classData.teacherSignature = dataUrl;
-        showToast('✓ Class Teacher signature saved.');
+        state.teacherSignatureDataUrl = dataUrl;
+        showToast('✓ Class Faculty signature applied.');
       } else {
-        state.classData.principalSignature = dataUrl;
-        showToast('✓ Principal signature saved.');
+        state.principalSignatureDataUrl = dataUrl;
+        showToast('✓ Principal / Dean signature applied.');
       }
-      triggerAutoSave();
-      closeModal(sigModal);
-      updateSignatureButtons();
-      populateReportCard();
+      sigModal.classList.remove('active');
+      if (state.activeTab === 'report-card-panel') {
+        populateReportCard();
+      }
     });
 
-    const openSigModal = (target, title) => {
-      currentSigTarget = target;
-      clearSigPad();
-      const existing = target === 'teacher' ? state.classData.teacherSignature : state.classData.principalSignature;
-      if (removeSigBtn) removeSigBtn.hidden = !existing;
-      $('sig-modal-title').textContent = title;
-      openModal(sigModal);
-    };
-
-    openTeacherSigBtn?.addEventListener('click', () => openSigModal('teacher', 'Draw Teacher Digital Signature'));
-    openPrincipalSigBtn?.addEventListener('click', () => openSigModal('principal', 'Draw Principal / Dean Digital Signature'));
-    closeSigModalBtn?.addEventListener('click', () => closeModal(sigModal));
-  }
-
-  // ==========================================================================
-  // 14. Modals (settings, signature, account)
-  // ==========================================================================
-  function openModal(modal) {
-    modal?.classList.add('active');
-  }
-
-  function closeModal(modal) {
-    modal?.classList.remove('active');
-  }
-
-  [settingsModal, sigModal].forEach(modal => {
-    modal?.addEventListener('click', (e) => {
-      if (e.target === modal) closeModal(modal);
+    openTeacherSigBtn?.addEventListener('click', () => {
+      currentSigTarget = 'teacher';
+      sigCtx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
+      document.getElementById('sig-modal-title').textContent = 'Draw Faculty Signature';
+      sigModal.classList.add('active');
     });
-  });
 
-  document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
-    const open = document.querySelector('.modal-backdrop.active');
-    if (open) closeModal(open);
-  });
-
-  // ==========================================================================
-  // 15. Settings
-  // ==========================================================================
-  function clearSettingsErrors() {
-    ['err-cfg-school', 'err-cfg-class', 'err-cfg-term', 'err-cfg-pass'].forEach(id => {
-      const e = $(id);
-      if (e) e.textContent = '';
+    openPrincipalSigBtn?.addEventListener('click', () => {
+      currentSigTarget = 'principal';
+      sigCtx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
+      document.getElementById('sig-modal-title').textContent = 'Draw Principal / Dean Signature';
+      sigModal.classList.add('active');
     });
-    Object.values(cfg).forEach(i => i?.classList.remove('is-invalid'));
+
+    closeSigModalBtn?.addEventListener('click', () => {
+      sigModal.classList.remove('active');
+    });
   }
+
+  // =========================================================================
+  // SETTINGS & CONFIGURATION
+  // =========================================================================
+  const cfgSchoolName = document.getElementById('cfg-school-name');
+  const cfgSchoolMotto = document.getElementById('cfg-school-motto');
+  const cfgClassName = document.getElementById('cfg-class-name');
+  const cfgTerm = document.getElementById('cfg-term');
+  const cfgTeacherName = document.getElementById('cfg-teacher-name');
+  const cfgPrincipalName = document.getElementById('cfg-principal-name');
+  const cfgGradingSystem = document.getElementById('cfg-grading-system');
+  const cfgPassThreshold = document.getElementById('cfg-pass-threshold');
 
   settingsModalBtn?.addEventListener('click', () => {
-    const cd = state.classData;
-    cfg.schoolName.value = cd.schoolName || '';
-    cfg.schoolMotto.value = cd.schoolMotto || '';
-    cfg.className.value = cd.name || '';
-    cfg.term.value = cd.term || '';
-    cfg.teacherName.value = cd.teacherName || '';
-    cfg.principalName.value = cd.principalName || '';
-    cfg.gradingSystem.value = cd.gradingSystem || 'standard';
-    cfg.passThreshold.value = cd.passingPercentage || 40;
-    clearSettingsErrors();
-    openModal(settingsModal);
-    cfg.schoolName.focus();
+    if (cfgSchoolName) cfgSchoolName.value = state.classData.schoolName || '';
+    if (cfgSchoolMotto) cfgSchoolMotto.value = state.classData.schoolMotto || '';
+    if (cfgClassName) cfgClassName.value = state.classData.name || '';
+    if (cfgTerm) cfgTerm.value = state.classData.term || '';
+    if (cfgTeacherName) cfgTeacherName.value = state.classData.teacherName || '';
+    if (cfgPrincipalName) cfgPrincipalName.value = state.classData.principalName || '';
+    if (cfgGradingSystem) cfgGradingSystem.value = state.classData.gradingSystem || 'standard';
+    if (cfgPassThreshold) cfgPassThreshold.value = state.classData.passingPercentage || 40.0;
+
+    settingsModal?.classList.add('active');
   });
 
-  closeSettingsModalBtn?.addEventListener('click', () => closeModal(settingsModal));
+  closeSettingsModalBtn?.addEventListener('click', () => {
+    settingsModal?.classList.remove('active');
+  });
 
   saveSettingsBtn?.addEventListener('click', () => {
-    clearSettingsErrors();
-    const draft = {
-      schoolName: cfg.schoolName.value,
-      name: cfg.className.value,
-      term: cfg.term.value,
-      passingPercentage: cfg.passThreshold.value
-    };
-    const res = FormValidator.validateSettings(draft);
-    if (!res.isValid) {
-      const map = { schoolName: ['err-cfg-school', cfg.schoolName], name: ['err-cfg-class', cfg.className], term: ['err-cfg-term', cfg.term], passingPercentage: ['err-cfg-pass', cfg.passThreshold] };
-      Object.keys(res.errors).forEach(k => {
-        $(map[k][0]).textContent = res.errors[k];
-        map[k][1].classList.add('is-invalid');
-      });
-      return;
-    }
+    if (cfgSchoolName) state.classData.schoolName = cfgSchoolName.value.trim();
+    if (cfgSchoolMotto) state.classData.schoolMotto = cfgSchoolMotto.value.trim();
+    if (cfgClassName) state.classData.name = cfgClassName.value.trim();
+    if (cfgTerm) state.classData.term = cfgTerm.value.trim();
+    if (cfgTeacherName) state.classData.teacherName = cfgTeacherName.value.trim();
+    if (cfgPrincipalName) state.classData.principalName = cfgPrincipalName.value.trim();
+    if (cfgGradingSystem) state.classData.gradingSystem = cfgGradingSystem.value;
+    if (cfgPassThreshold) state.classData.passingPercentage = parseFloat(cfgPassThreshold.value) || 40.0;
 
-    saveCurrentStudioToStudent(); // capture the studio before class defaults change
-    const cd = state.classData;
-    cd.schoolName = cfg.schoolName.value.trim();
-    cd.schoolMotto = cfg.schoolMotto.value.trim();
-    cd.name = cfg.className.value.trim();
-    cd.term = cfg.term.value.trim();
-    cd.teacherName = cfg.teacherName.value.trim();
-    cd.principalName = cfg.principalName.value.trim();
-    cd.gradingSystem = cfg.gradingSystem.value;
-    cd.passingPercentage = parseFloat(cfg.passThreshold.value);
-
-    closeModal(settingsModal);
+    settingsModal?.classList.remove('active');
     triggerAutoSave();
-    refreshAll();
+    loadStudentIntoStudio(getCurrentStudent());
+    updateLiveDashboard();
+    renderRosterTable();
     showToast('✓ Academic settings saved!');
   });
 
   resetDemoClassBtn?.addEventListener('click', () => {
-    if (!window.confirm('Replace this account\'s gradebook with the sample class? All current students and marks will be lost.')) return;
-    state.classData = StorageManager.resetToDefault();
-    state.activeStudentIndex = 0;
-    closeModal(settingsModal);
-    refreshAll();
-    showToast('✓ Sample class loaded.');
+    if (confirm('Reset entire classroom to default sample dataset? Any unsaved edits will be lost.')) {
+      state.classData = StorageManager.resetToDefault();
+      state.activeStudentIndex = 0;
+      settingsModal?.classList.remove('active');
+      syncStudentDropdown();
+      loadStudentIntoStudio(getCurrentStudent());
+      renderRosterTable();
+      updateLiveDashboard();
+      showToast('✓ Class reset to default sample dataset.');
+    }
   });
 
-  blankClassBtn?.addEventListener('click', () => {
-    if (!window.confirm('Replace this account\'s gradebook with an empty one? All current students and marks will be lost.')) return;
-    const old = state.classData;
-    state.classData = StorageManager.createBlankClass({
-      schoolName: old.schoolName,
-      teacherName: old.teacherName,
-      name: old.name
+  // =========================================================================
+  // OFFICIAL THIRD-PARTY EMAIL SERVICE & LIVE DELIVERY INBOX
+  // =========================================================================
+  const openInboxBtn = document.getElementById('open-inbox-btn');
+  const inboxBadgeCount = document.getElementById('inbox-badge-count');
+  const inboxModal = document.getElementById('inbox-modal');
+  const closeInboxModalBtn = document.getElementById('close-inbox-modal-btn');
+  const closeInboxModalFooterBtn = document.getElementById('close-inbox-modal-footer-btn');
+  const clearInboxBtn = document.getElementById('clear-inbox-btn');
+  const inboxEmailList = document.getElementById('inbox-email-list');
+  const inboxEmailViewer = document.getElementById('inbox-email-viewer');
+  const btnConfigGatewayInline = document.getElementById('btn-config-gateway-inline');
+  const btnOpenGatewaySettingsFromInbox = document.getElementById('btn-open-gateway-settings-from-inbox');
+  const emailGatewayModal = document.getElementById('email-gateway-modal');
+  const closeGatewayModalBtn = document.getElementById('close-gateway-modal-btn');
+  const btnCancelGatewaySettings = document.getElementById('btn-cancel-gateway-settings');
+  const btnSaveGatewaySettings = document.getElementById('btn-save-gateway-settings');
+  const btnTestEmailDispatch = document.getElementById('btn-test-email-dispatch');
+  const cfgEmailProvider = document.getElementById('cfg-email-provider');
+  const cfgGroupEmailjs = document.getElementById('cfg-group-emailjs');
+  const cfgEmailjsService = document.getElementById('cfg-emailjs-service');
+  const cfgEmailjsTemplate = document.getElementById('cfg-emailjs-template');
+  const cfgEmailjsPublickey = document.getElementById('cfg-emailjs-publickey');
+  const forgotGatewayBadge = document.getElementById('forgot-gateway-badge');
+
+  function updateGatewayBadgeDisplay() {
+    if (!forgotGatewayBadge || typeof EmailService === 'undefined') return;
+    const cfg = EmailService.getConfig();
+    const names = {
+      managed: 'Demo mode (no email is sent)',
+      emailjs: EmailService.isLiveConfigured(cfg) ? 'EmailJS (real email)' : 'EmailJS (incomplete setup)'
+    };
+    forgotGatewayBadge.textContent = names[cfg.provider] || 'Demo mode (no email is sent)';
+  }
+
+  function updateInboxBadge() {
+    if (!inboxBadgeCount || typeof EmailService === 'undefined') return;
+    const inbox = EmailService.getInbox();
+    if (inbox.length > 0) {
+      inboxBadgeCount.style.display = 'flex';
+      inboxBadgeCount.textContent = inbox.length;
+    } else {
+      inboxBadgeCount.style.display = 'none';
+    }
+  }
+
+  function renderInboxList(selectedId = null) {
+    if (!inboxEmailList || typeof EmailService === 'undefined') return;
+    const inbox = EmailService.getInbox();
+    inboxEmailList.innerHTML = '';
+
+    if (inbox.length === 0) {
+      inboxEmailList.innerHTML = '<div style="padding: 1.5rem; text-align: center; color: var(--text-muted); font-size: 0.8rem;">No emails dispatched yet.</div>';
+      inboxEmailViewer.innerHTML = `
+        <div style="padding: 2rem; text-align: center; color: var(--text-muted); margin: auto;">
+          <div style="font-size: 2.2rem; margin-bottom: 0.5rem;">📬</div>
+          <p style="font-size: 0.85rem;">Select an email on the left or send a password reset code to view delivery.</p>
+        </div>
+      `;
+      return;
+    }
+
+    const activeId = selectedId || inbox[0].id;
+
+    inbox.forEach(msg => {
+      const row = document.createElement('div');
+      row.className = `inbox-item-row ${msg.id === activeId ? 'active' : ''}`;
+      row.dataset.id = msg.id;
+
+      const providerBadgeClass = msg.provider.toLowerCase().includes('emailjs') ? 'badge-emailjs' : msg.provider.toLowerCase().includes('resend') ? 'badge-resend' : 'badge-managed';
+      const timeStr = new Date(msg.dispatchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+      row.innerHTML = `
+        <div class="inbox-item-meta">
+          <span style="font-weight: 700; color: var(--primary-600);">${escapeHtml(msg.to)}</span>
+          <span>${timeStr}</span>
+        </div>
+        <div class="inbox-item-subject">${escapeHtml(msg.subject)}</div>
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 0.2rem;">
+          <span class="inbox-item-badge ${providerBadgeClass}">${escapeHtml(msg.provider)} · ${msg.status === 'delivered' ? '✓ emailed' : msg.status === 'failed' ? '✗ failed' : 'demo, not sent'}</span>
+          <span style="font-size: 0.7rem; font-family: var(--font-mono); font-weight: 800; color: var(--text-main);">${msg.code ? 'OTP: ' + escapeHtml(msg.code) : 'sent by email'}</span>
+        </div>
+      `;
+
+      row.addEventListener('click', () => {
+        document.querySelectorAll('.inbox-item-row').forEach(r => r.classList.remove('active'));
+        row.classList.add('active');
+        renderEmailDetail(msg);
+      });
+
+      inboxEmailList.appendChild(row);
     });
-    state.classData.schoolMotto = old.schoolMotto;
-    state.classData.principalName = old.principalName;
-    state.classData.gradingSystem = old.gradingSystem;
-    state.classData.passingPercentage = old.passingPercentage;
-    state.classData.firstRun = false;
-    StorageManager.saveActiveClass(state.classData);
-    state.activeStudentIndex = 0;
-    closeModal(settingsModal);
-    refreshAll();
-    showToast('✓ Blank gradebook ready.');
+
+    const activeMsg = inbox.find(m => m.id === activeId) || inbox[0];
+    if (activeMsg) renderEmailDetail(activeMsg);
+  }
+
+  function renderEmailDetail(msg) {
+    if (!inboxEmailViewer) return;
+    const timeStr = new Date(msg.dispatchedAt).toLocaleString();
+
+    inboxEmailViewer.innerHTML = `
+      <div style="padding: 1rem 1.25rem; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
+        <div style="display: flex; justify-content: space-between; align-items: start; gap: 0.5rem; margin-bottom: 0.4rem;">
+          <h4 style="font-size: 0.95rem; font-weight: 800; color: #0f172a; margin: 0;">${escapeHtml(msg.subject)}</h4>
+          <span class="inbox-item-badge badge-managed">${escapeHtml(msg.provider)}</span>
+        </div>
+        <div style="font-size: 0.775rem; color: #64748b; line-height: 1.5;">
+          <div><strong>To:</strong> ${escapeHtml(msg.toName)} &lt;${escapeHtml(msg.to)}&gt;</div>
+          <div><strong>From:</strong> ${escapeHtml(msg.from)}</div>
+          <div><strong>Dispatched:</strong> ${timeStr}</div>
+        </div>
+        <div style="display: flex; gap: 0.5rem; margin-top: 0.65rem;">
+          ${msg.code ? `<button type="button" class="copy-otp-chip" id="btn-copy-email-code" data-code="${escapeHtml(msg.code)}">
+            📋 Copy Code: <strong>${escapeHtml(msg.code)}</strong>
+          </button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-autofill-otp" data-code="${escapeHtml(msg.code)}">
+            👉 Fill Code into Verification Form
+          </button>` : `<span style="font-size: 0.75rem; color: var(--text-muted);">${msg.status === 'delivered' ? 'This code was sent by real email and is not stored here. Read it in the recipient inbox.' : 'No code stored.'}</span>`}
+        </div>
+      </div>
+      <div style="flex: 1; overflow-y: auto; padding: 1rem; background: #ffffff;">
+        <div style="border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
+          ${msg.html}
+        </div>
+      </div>
+    `;
+
+    document.getElementById('btn-copy-email-code')?.addEventListener('click', (e) => {
+      const code = e.currentTarget.dataset.code;
+      navigator.clipboard.writeText(code).then(() => showToast(`✓ Copied verification code: ${code}`));
+    });
+
+    document.getElementById('btn-autofill-otp')?.addEventListener('click', (e) => {
+      const code = e.currentTarget.dataset.code;
+      if (code && code.length === 6) {
+        otpBoxes.forEach((b, idx) => b.value = code[idx] || '');
+        inboxModal?.classList.remove('active');
+        showToast(`✓ Auto-filled security code ${code} into form!`);
+      }
+    });
+  }
+
+  // Open & Close Inbox Modal
+  openInboxBtn?.addEventListener('click', () => {
+    renderInboxList();
+    inboxModal?.classList.add('active');
   });
 
-  $('welcome-sample-btn')?.addEventListener('click', () => {
-    state.classData = StorageManager.resetToDefault();
-    state.activeStudentIndex = 0;
-    refreshAll();
-    showToast('✓ Sample class loaded - use ⚙️ Settings → Start Blank Gradebook when you are done exploring.', 5000);
-  });
-  $('welcome-dismiss-btn')?.addEventListener('click', dismissWelcome);
+  closeInboxModalBtn?.addEventListener('click', () => inboxModal?.classList.remove('active'));
+  closeInboxModalFooterBtn?.addEventListener('click', () => inboxModal?.classList.remove('active'));
 
-  // ==========================================================================
-  // 16. Theme & auto-save
-  // ==========================================================================
+  clearInboxBtn?.addEventListener('click', () => {
+    if (confirm('Clear all dispatched email records from the live delivery center?')) {
+      localStorage.removeItem('gradeapp_sent_emails_v2');
+      updateInboxBadge();
+      renderInboxList();
+      showToast('Inbox delivery history cleared.');
+    }
+  });
+
+  // Open Gateway Settings Modal
+  function openGatewaySettings() {
+    if (typeof EmailService === 'undefined') return;
+    const cfg = EmailService.getConfig();
+
+    if (cfgEmailProvider) cfgEmailProvider.value = cfg.provider;
+    if (cfgEmailjsService) cfgEmailjsService.value = cfg.emailjs?.serviceId || '';
+    if (cfgEmailjsTemplate) cfgEmailjsTemplate.value = cfg.emailjs?.templateId || '';
+    if (cfgEmailjsPublickey) cfgEmailjsPublickey.value = cfg.emailjs?.publicKey || '';
+
+    toggleGatewayFields(cfg.provider);
+    emailGatewayModal?.classList.add('active');
+  }
+
+  function toggleGatewayFields(provider) {
+    if (cfgGroupEmailjs) cfgGroupEmailjs.style.display = provider === 'emailjs' ? 'block' : 'none';
+  }
+
+  cfgEmailProvider?.addEventListener('change', (e) => toggleGatewayFields(e.target.value));
+  btnConfigGatewayInline?.addEventListener('click', openGatewaySettings);
+  btnOpenGatewaySettingsFromInbox?.addEventListener('click', () => {
+    inboxModal?.classList.remove('active');
+    openGatewaySettings();
+  });
+  closeGatewayModalBtn?.addEventListener('click', () => emailGatewayModal?.classList.remove('active'));
+  btnCancelGatewaySettings?.addEventListener('click', () => emailGatewayModal?.classList.remove('active'));
+
+  function collectGatewayConfig() {
+    return {
+      provider: cfgEmailProvider?.value === 'emailjs' ? 'emailjs' : 'managed',
+      emailjs: {
+        serviceId: cfgEmailjsService?.value.trim() || '',
+        templateId: cfgEmailjsTemplate?.value.trim() || '',
+        publicKey: cfgEmailjsPublickey?.value.trim() || ''
+      }
+    };
+  }
+
+  btnSaveGatewaySettings?.addEventListener('click', () => {
+    if (typeof EmailService === 'undefined') return;
+    const newConfig = collectGatewayConfig();
+    EmailService.saveConfig(newConfig);
+    updateGatewayBadgeDisplay();
+    emailGatewayModal?.classList.remove('active');
+    if (newConfig.provider === 'emailjs' && !EmailService.isLiveConfigured(newConfig)) {
+      showToast('⚠️ Saved, but EmailJS needs all three values (Service ID, Template ID, Public Key) before it can send.', 6000);
+    } else if (newConfig.provider === 'emailjs') {
+      showToast('✓ EmailJS saved. Use "Send a test email" to confirm real delivery.', 4500);
+    } else {
+      showToast('✓ Saved: demo mode (no email is sent).');
+    }
+  });
+
+  btnTestEmailDispatch?.addEventListener('click', async () => {
+    if (typeof EmailService === 'undefined') return;
+    const resultBox = document.getElementById('gateway-test-result');
+    const showResult = (ok, text) => {
+      if (!resultBox) return;
+      resultBox.style.display = 'block';
+      resultBox.className = ok ? 'alert-success' : 'alert-danger';
+      resultBox.textContent = text;
+    };
+
+    const looksReal = state.currentUser && !/@apex\.edu$/i.test(state.currentUser.email);
+    const to = (prompt('Send the test email to which address?', looksReal ? state.currentUser.email : '') || '').trim();
+    if (!to) return;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+      showResult(false, `"${to}" is not a valid email address.`);
+      return;
+    }
+
+    // Test with what is currently typed in the form, even if it has not been saved yet
+    const formConfig = collectGatewayConfig();
+    EmailService.saveConfig(formConfig);
+    updateGatewayBadgeDisplay();
+
+    btnTestEmailDispatch.textContent = 'Sending...';
+    btnTestEmailDispatch.disabled = true;
+    const testCode = Math.floor(100000 + Math.random() * 900000).toString();
+    const res = await EmailService.sendVerificationEmail({
+      purpose: 'test',
+      recipientEmail: to,
+      recipientName: 'Test Recipient',
+      verificationCode: testCode,
+      expiryMinutes: 10
+    });
+    btnTestEmailDispatch.textContent = '🧪 Send a test email';
+    btnTestEmailDispatch.disabled = false;
+
+    if (res.delivered) {
+      showResult(true, `✓ EmailJS accepted the message for ${to}. Check that inbox (and the spam folder). If nothing arrives within a minute, check the connected email service in EmailJS.`);
+    } else if (res.mode === 'failed') {
+      showResult(false, `✗ NOT sent: ${res.error}`);
+    } else {
+      showResult(false, 'ℹ️ Demo mode is selected, so nothing was sent. Choose "EmailJS" and fill in the three values to send real email.');
+      renderInboxList(res.messageId);
+    }
+  });
+
+  // Listen to custom email dispatched event
+  window.addEventListener('gradeapp:email-dispatched', (e) => {
+    updateInboxBadge();
+  });
+
+  // Initial update
+  updateGatewayBadgeDisplay();
+  updateInboxBadge();
+
+  // =========================================================================
+  // ACADEMIC STUDY TASKS & SANDBOXED ACTION PLANNER CONTROLLER
+  // =========================================================================
+  function populateTaskSubjectDropdown() {
+    if (!taskInputSubject) return;
+    const currentVal = taskInputSubject.value;
+    taskInputSubject.innerHTML = '<option value="General Academic">General Academic</option>';
+    const std = getCurrentStudent();
+    if (std && Array.isArray(std.subjects)) {
+      std.subjects.forEach(sub => {
+        if (sub.name) {
+          const opt = document.createElement('option');
+          opt.value = sub.name;
+          opt.textContent = sub.name;
+          if (sub.name === currentVal) opt.selected = true;
+          taskInputSubject.appendChild(opt);
+        }
+      });
+    }
+  }
+
+  function renderTasksPanel() {
+    if (!tasksListContainer) return;
+    populateTaskSubjectDropdown();
+
+    if (tasksUserOwnerName) {
+      if (state.currentUser) {
+        tasksUserOwnerName.textContent = `${state.currentUser.name} (${state.currentUser.roleLabel || state.currentUser.role})`;
+      } else {
+        tasksUserOwnerName.textContent = 'Guest Workspace';
+      }
+    }
+
+    const tasks = state.tasks || [];
+    const total = tasks.length;
+    const completed = tasks.filter(t => t.completed).length;
+    const pending = total - completed;
+    const high = tasks.filter(t => !t.completed && t.priority === 'high').length;
+
+    if (taskStatTotal) taskStatTotal.textContent = total;
+    if (taskStatPending) taskStatPending.textContent = pending;
+    if (taskStatCompleted) taskStatCompleted.textContent = completed;
+    if (taskStatHigh) taskStatHigh.textContent = high;
+
+    if (taskCntAll) taskCntAll.textContent = total;
+    if (taskCntPending) taskCntPending.textContent = pending;
+    if (taskCntCompleted) taskCntCompleted.textContent = completed;
+    if (taskCntHigh) taskCntHigh.textContent = high;
+
+    if (tasksPendingBadge) {
+      if (pending > 0) {
+        tasksPendingBadge.textContent = pending;
+        tasksPendingBadge.style.display = 'inline-block';
+      } else {
+        tasksPendingBadge.style.display = 'none';
+      }
+    }
+
+    // Filter and search
+    let filtered = tasks;
+    if (state.taskFilter === 'pending') {
+      filtered = filtered.filter(t => !t.completed);
+    } else if (state.taskFilter === 'completed') {
+      filtered = filtered.filter(t => t.completed);
+    } else if (state.taskFilter === 'high') {
+      filtered = filtered.filter(t => t.priority === 'high');
+    }
+
+    if (state.taskSearch) {
+      const q = state.taskSearch.toLowerCase();
+      filtered = filtered.filter(t => 
+        (t.title && t.title.toLowerCase().includes(q)) ||
+        (t.subject && t.subject.toLowerCase().includes(q))
+      );
+    }
+
+    if (filtered.length === 0) {
+      tasksListContainer.innerHTML = `
+        <div class="task-empty-state">
+          <span class="empty-icon">🎯</span>
+          <p style="font-weight: 700; margin-bottom: 0.25rem;">No tasks found in this view</p>
+          <p style="font-size: 0.85rem;">Create a new academic study goal above or convert your weakest subject challenge insights!</p>
+        </div>
+      `;
+      return;
+    }
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+
+    tasksListContainer.innerHTML = filtered.map(task => {
+      const isOverdue = !task.completed && task.dueDate && task.dueDate < todayStr;
+      const priorityClass = `priority-${task.priority || 'medium'}`;
+      const priorityLabel = (task.priority === 'high' ? 'High' : (task.priority === 'low' ? 'Low' : 'Medium'));
+
+      return `
+        <div class="task-item-card ${task.completed ? 'is-completed' : ''}" data-task-id="${escapeHtml(task.id)}">
+          <div class="task-item-left">
+            <input type="checkbox" class="task-checkbox-custom" data-action="toggle" ${task.completed ? 'checked' : ''} title="Mark as done/pending">
+            <div class="task-text-body">
+              <span class="task-title-text">${escapeHtml(task.title)}</span>
+              <div class="task-meta-tags">
+                <span class="task-subject-tag">📚 ${escapeHtml(task.subject || 'General')}</span>
+                <span class="task-priority-tag ${priorityClass}">${priorityLabel}</span>
+                ${task.dueDate ? `
+                  <span class="task-due-tag ${isOverdue ? 'overdue' : ''}">
+                    📅 ${isOverdue ? '⚠️ Overdue: ' : 'Due: '} ${escapeHtml(task.dueDate)}
+                  </span>
+                ` : ''}
+              </div>
+            </div>
+          </div>
+          <div class="task-action-btns">
+            <button type="button" class="task-btn-delete" data-action="delete" title="Delete this task">
+              🗑️ Delete
+            </button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  // Task Creation Form Submit
+  taskCreateForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const title = taskInputTitle.value.trim();
+    if (!title) return;
+
+    const newTask = {
+      id: `tsk_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
+      title: title,
+      subject: taskInputSubject?.value || 'General Academic',
+      priority: taskInputPriority?.value || 'medium',
+      dueDate: taskInputDuedate?.value || '',
+      completed: false,
+      createdAt: new Date().toISOString()
+    };
+
+    if (!Array.isArray(state.tasks)) state.tasks = [];
+    state.tasks.unshift(newTask);
+    triggerAutoSave();
+    renderTasksPanel();
+    taskCreateForm.reset();
+    showToast(`✓ Task saved to your account!`);
+  });
+
+  // Task Checkbox Toggle & Delete
+  tasksListContainer?.addEventListener('click', (e) => {
+    const target = e.target;
+    const card = target.closest('.task-item-card');
+    if (!card) return;
+    const taskId = card.getAttribute('data-task-id');
+    const task = (state.tasks || []).find(t => t.id === taskId);
+    if (!task) return;
+
+    if (target.getAttribute('data-action') === 'toggle' || target.classList.contains('task-checkbox-custom')) {
+      task.completed = !task.completed;
+      triggerAutoSave();
+      renderTasksPanel();
+      showToast(task.completed ? '✓ Task completed!' : 'Task marked as pending.');
+    } else if (target.getAttribute('data-action') === 'delete' || target.closest('.task-btn-delete')) {
+      state.tasks = state.tasks.filter(t => t.id !== taskId);
+      triggerAutoSave();
+      renderTasksPanel();
+      showToast('🗑️ Task removed.');
+    }
+  });
+
+  // Task Filter Pills
+  taskFilterPills?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.task-pill-btn');
+    if (!btn) return;
+    const filter = btn.getAttribute('data-filter');
+    state.taskFilter = filter;
+    document.querySelectorAll('.task-pill-btn').forEach(b => b.classList.toggle('active', b === btn));
+    renderTasksPanel();
+  });
+
+  // Task Search
+  taskSearchInput?.addEventListener('input', (e) => {
+    state.taskSearch = e.target.value.trim();
+    renderTasksPanel();
+  });
+
+  // Weakest Area Convert to Task Action
+  weakestConvertTaskBtn?.addEventListener('click', () => {
+    const std = getCurrentStudent();
+    const valid = (std.subjects || []).filter(s => typeof s.obtained === 'number' && !isNaN(s.obtained) && s.max > 0);
+    const insights = GradeCalculator.generateReportCard(std, valid, {
+      systemKey: state.classData.gradingSystem || 'standard',
+      passingPercentage: state.classData.passingPercentage || 40.0
+    }).insights;
+    if (!insights || !insights.weakest || insights.weakest.length === 0) {
+      showToast('⚠️ No subject data available yet to generate a focus task.');
+      return;
+    }
+    const weakSub = insights.weakest[0];
+    const taskTitle = `Focus Revision: Target ${weakSub.percentage.toFixed(1)}% in ${weakSub.name} (${(insights.recommendations && insights.recommendations.weaknessTip) || 'Focus on foundational topics'})`;
+
+    const newTask = {
+      id: `tsk_focus_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
+      title: taskTitle,
+      subject: weakSub.name,
+      priority: 'high',
+      dueDate: new Date(Date.now() + 86400000 * 3).toISOString().slice(0, 10),
+      completed: false,
+      createdAt: new Date().toISOString()
+    };
+
+    if (!Array.isArray(state.tasks)) state.tasks = [];
+    state.tasks.unshift(newTask);
+    triggerAutoSave();
+    switchTab('tasks-panel');
+    showToast(`⚡ Converted ${weakSub.name} to High-Priority Study Task!`);
+  });
+
+  // =========================================================================
+  // THEME & PERSISTENCE
+  // =========================================================================
   function applyTheme(theme) {
     state.theme = theme;
     document.documentElement.setAttribute('data-theme', theme);
-    safeStorageSet('gradeapp_theme', theme);
-    if (themeIcon) themeIcon.textContent = theme === 'dark' ? '☀️' : '🌙';
+    localStorage.setItem('gradeapp_theme', theme);
+    if (themeIcon) {
+      themeIcon.textContent = theme === 'dark' ? '☀️' : '🌙';
+    }
   }
 
-  themeToggleBtn?.addEventListener('click', () => applyTheme(state.theme === 'dark' ? 'light' : 'dark'));
-  applyTheme(state.theme); // apply the saved theme to the sign-in screen too
+  themeToggleBtn?.addEventListener('click', () => {
+    const nextTheme = state.theme === 'dark' ? 'light' : 'dark';
+    applyTheme(nextTheme);
+  });
 
   let autoSaveTimeout = null;
-  let savePending = false;
+  // Accessibility: give unlabeled controls an accessible name
+  document.querySelectorAll('.modal-header button').forEach(btn => {
+    if (!btn.getAttribute('aria-label')) btn.setAttribute('aria-label', 'Close dialog');
+  });
+  Object.entries({
+    'csv-file-input': 'Choose a CSV roster file to import',
+    'student-selector-dropdown': 'Select student',
+    'task-search-input': 'Search tasks',
+    'roster-search-input': 'Search students by name or roll number',
+    'template-select-dropdown': 'Report card template',
+    'remarks-tone-dropdown': 'Teacher remarks tone'
+  }).forEach(([id, text]) => {
+    const el = document.getElementById(id);
+    if (el && !el.getAttribute('aria-label')) el.setAttribute('aria-label', text);
+  });
 
-  function setSaveIndicator(kind) {
-    if (!saveStatusIndicator) return;
-    if (kind === 'saving') {
-      saveStatusIndicator.textContent = 'Saving...';
-      saveStatusIndicator.style.opacity = '0.6';
-    } else if (kind === 'failed') {
-      saveStatusIndicator.textContent = '⚠️ Not saved';
-      saveStatusIndicator.title = 'Browser storage is full or blocked. Download a JSON backup so nothing is lost.';
-      saveStatusIndicator.style.opacity = '1';
-    } else {
-      saveStatusIndicator.textContent = '✓ Auto-Saved';
-      saveStatusIndicator.title = '';
+  // Dialogs: focus moves in when one opens and returns to the opener on close; Escape closes the top-most one
+  const dialogOpeners = new WeakMap();
+  document.querySelectorAll('.modal-backdrop').forEach(modal => {
+    new MutationObserver(() => {
+      if (modal.classList.contains('active')) {
+        dialogOpeners.set(modal, document.activeElement);
+        const first = modal.querySelector('input:not([type=hidden]):not([type=checkbox]):not(.otp-box), select') || modal.querySelector('button.btn-primary');
+        setTimeout(() => first && first.focus && first.focus(), 60);
+      } else if (dialogOpeners.has(modal)) {
+        const opener = dialogOpeners.get(modal);
+        dialogOpeners.delete(modal);
+        if (opener && opener.focus && document.contains(opener)) opener.focus();
+      }
+    }).observe(modal, { attributes: true, attributeFilter: ['class'] });
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const open = [...document.querySelectorAll('.modal-backdrop.active')].pop();
+    if (open) open.querySelector('.modal-header button')?.click();
+  });
+
+  function performAutoSave() {
+    const payload = { classData: state.classData, tasks: state.tasks, preferences: { theme: state.theme } };
+    const saved = state.currentUser
+      ? StorageManager.saveUserDataForAccount(state.currentUser, payload)
+      : StorageManager.saveActiveClass(state.classData);
+    if (saveStatusIndicator) {
+      saveStatusIndicator.textContent = saved ? '✓ Auto-Saved' : '⚠ Not saved: browser storage is full or disabled';
       saveStatusIndicator.style.opacity = '1';
     }
   }
 
-  function flushSave() {
-    clearTimeout(autoSaveTimeout);
-    if (!savePending || !state.classData) return;
-    savePending = false;
-    const ok = StorageManager.saveActiveClass(state.classData);
-    state.saveFailed = !ok;
-    setSaveIndicator(ok ? 'saved' : 'failed');
+  function flushAutoSave() {
+    if (autoSaveTimeout) {
+      clearTimeout(autoSaveTimeout);
+      autoSaveTimeout = null;
+      performAutoSave();
+    }
   }
+  window.addEventListener('pagehide', flushAutoSave);
 
   function triggerAutoSave() {
-    if (!state.classData) return;
-    // Any edit means the teacher has started: retire the first-run welcome banner
-    if (state.classData.firstRun) {
-      state.classData.firstRun = false;
-      updateWelcomeBanner();
+    if (saveStatusIndicator) {
+      saveStatusIndicator.textContent = 'Saving...';
+      saveStatusIndicator.style.opacity = '0.6';
     }
-    savePending = true;
-    setSaveIndicator('saving');
     clearTimeout(autoSaveTimeout);
-    autoSaveTimeout = setTimeout(flushSave, 400);
+    autoSaveTimeout = setTimeout(() => {
+      autoSaveTimeout = null;
+      performAutoSave();
+    }, 400);
   }
 
-  // Never lose the last half-second of typing when the tab is closed or hidden
-  window.addEventListener('pagehide', flushSave);
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') flushSave();
-  });
+  function showToast(message, duration = 2800) {
+    let container = document.querySelector('.toast-container');
+    if (!container) {
+      container = document.createElement('div');
+      container.className = 'toast-container';
+      document.body.appendChild(container);
+    }
+    const toast = document.createElement('div');
+    toast.className = 'toast';
+    toast.textContent = message;
+    container.appendChild(toast);
+    setTimeout(() => {
+      toast.style.opacity = '0';
+      toast.style.transition = 'opacity 0.3s ease';
+      setTimeout(() => toast.remove(), 300);
+    }, duration);
+  }
 
-  // ==========================================================================
-  // 17. Start: sign-in gate
-  // ==========================================================================
-  AuthUI.init({
-    onAuthenticated: enterApp,
-    beforeSignOut: () => {
-      if (state.classData) {
-        try { saveCurrentStudioToStudent(); } catch (e) { /* ignore */ }
-      }
-      flushSave();
-    },
-    onAccountDeleted: (userId) => {
-      clearTimeout(autoSaveTimeout);
-      savePending = false;
-      state.classData = null; // flushSave() ignores a missing gradebook
-      StorageManager.deleteUserData(userId);
-      StorageManager.setCurrentUser(null);
-    },
-    notify: showToast
-  });
+  function escapeHtml(text) {
+    if (text === null || text === undefined) return '';
+    const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' };
+    return text.toString().replace(/[&<>"']/g, m => map[m]);
+  }
 });

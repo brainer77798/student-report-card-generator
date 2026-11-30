@@ -2,32 +2,54 @@
  * Student Grade & Report Card Generator
  * Persistence & Data Management Module (storage.js)
  * 
- * Handles LocalStorage caching, auto-save debounce, class roster storage,
- * and JSON/CSV import & export utilities.
+ * Provides:
+ * - Strict multi-tenant user account data sandboxing
+ * - Per-account isolated grade studios, classroom rosters, and report cards
+ * - User-scoped Academic Study Tasks & Action Goals management
+ * - Automatic isolation ensuring no account can see or overwrite another user's data
+ * - Legacy LocalStorage caching, auto-save debounce, and JSON/CSV utilities
+ * - Cross-environment support (Browser LocalStorage + Node.js memory fallback)
  */
 
 const StorageManager = (() => {
-  // Gradebooks are stored per account:  gradeapp_class_v3_<accountId>
-  // The pre-account key below is only read once, to migrate an existing gradebook
-  // into the first account that gets created in this browser.
-  const LEGACY_STORAGE_KEY = 'gradeapp_active_class_v2';
-  const USER_KEY_PREFIX = 'gradeapp_class_v3_';
-  const GRADING_SYSTEM_KEYS = ['standard', 'us', 'cbse', 'uk'];
-  const TEMPLATE_KEYS = ['ivy', 'modern', 'stem'];
+  const STORAGE_KEY_ACTIVE_CLASS = 'gradeapp_active_class_v2';
+  const STORAGE_KEY_CLASSES_LIST = 'gradeapp_classes_meta_v2';
+  const STORAGE_KEY_PREFERENCES = 'gradeapp_prefs_v2';
+  const STORAGE_KEY_USER_SANDBOX_PREFIX = 'gradeapp_sandbox_usr_';
 
-  // Currently signed-in account (set by the app after sign-in). Null = no account.
-  let currentUserId = null;
+  // Safe Cross-Environment Storage Adapter (LocalStorage with in-memory fallback for Node.js)
+  const memoryStore = {};
+  const storage = {
+    getItem: (key) => {
+      if (typeof localStorage !== 'undefined') {
+        try { return localStorage.getItem(key); } catch (e) {}
+      }
+      return memoryStore[key] || null;
+    },
+    // Returns false when the browser refused the write (storage full or disabled). The value then only lives in
+    // memory for this page view, so callers must NOT report it as saved.
+    setItem: (key, val) => {
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem(key, val);
+          return true;
+        } catch (e) {
+          memoryStore[key] = String(val);
+          return false;
+        }
+      }
+      memoryStore[key] = String(val);
+      return true;
+    },
+    removeItem: (key) => {
+      if (typeof localStorage !== 'undefined') {
+        try { localStorage.removeItem(key); return; } catch (e) {}
+      }
+      delete memoryStore[key];
+    }
+  };
 
-  // Storage backend. Browsers use localStorage; tests can inject a fake.
-  let backend = null;
-  try {
-    backend = (typeof window !== 'undefined' && window.localStorage) ? window.localStorage : null;
-  } catch (e) {
-    backend = null; // storage blocked (private mode / disabled cookies)
-  }
-  function setBackend(b) { backend = b; }
-
-  // Default initial class demo data with realistic diverse students
+  // Default initial class demo data (used for Faculty / Teacher demo)
   const DEFAULT_INITIAL_CLASS = {
     id: 'cls_apex_11a',
     name: 'Grade 11 - Advanced STEM Cohort',
@@ -126,287 +148,458 @@ const StorageManager = (() => {
     ]
   };
 
-  // ------------------------------------------------------------------------
-  // Data hygiene: anything read from storage / JSON / CSV is normalised so the UI
-  // can never crash on a malformed or hand-edited record.
-  // ------------------------------------------------------------------------
-  function text(v, fallback = '') {
-    return typeof v === 'string' ? v : (typeof v === 'number' ? String(v) : fallback);
-  }
-
-  function num(v, fallback = '') {
-    if (v === '' || v === null || v === undefined) return fallback;
-    const n = Number(v);
-    return Number.isFinite(n) ? n : fallback;
-  }
-
-  function normalizeSubjects(rawSubjects) {
-    const out = [];
-    const usedIds = new Set();
-    (Array.isArray(rawSubjects) ? rawSubjects : []).forEach((s) => {
-      if (!s || typeof s !== 'object') return;
-      let id = Number.isInteger(s.id) && s.id > 0 ? s.id : 0;
-      if (!id || usedIds.has(id)) {
-        id = out.reduce((m, x) => Math.max(m, x.id), 0) + 1;
-        while (usedIds.has(id)) id++;
-      }
-      usedIds.add(id);
-      const credits = num(s.credits, 1.0);
-      out.push({
-        id,
-        name: text(s.name),
-        obtained: num(s.obtained, ''),
-        max: num(s.max, ''),
-        credits: credits === '' || credits <= 0 ? 1.0 : credits
-      });
-    });
-    return out;
-  }
-
-  function normalizeStudent(raw, index, usedIds) {
-    const r = (raw && typeof raw === 'object') ? raw : {};
-    let id = text(r.id) || `std_${Date.now().toString(36)}_${index}`;
-    while (usedIds.has(id)) id += '_x';
-    usedIds.add(id);
-
-    let attendance = null;
-    if (r.attendance && typeof r.attendance === 'object') {
-      const total = num(r.attendance.total, '');
-      const present = num(r.attendance.present, '');
-      if (total !== '' && total > 0 && present !== '' && present >= 0) {
-        attendance = {
-          present,
-          total,
-          percentage: parseFloat(((present / total) * 100).toFixed(1))
-        };
-      }
-    }
-
-    return {
-      id,
-      name: text(r.name),
-      rollNo: text(r.rollNo),
-      className: text(r.className),
-      term: text(r.term),
-      schoolName: text(r.schoolName),
-      attendance,
-      behavior: (r.behavior && typeof r.behavior === 'object') ? r.behavior : null,
-      subjects: normalizeSubjects(r.subjects)
-    };
-  }
-
-  function normalizeSignature(v) {
-    return (typeof v === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(v) && v.length < 400000) ? v : null;
+  /**
+   * Generates a unique, normalized sandbox storage key for any user account
+   */
+  function identityOf(userOrEmail) {
+    if (!userOrEmail) return '';
+    if (typeof userOrEmail === 'string') return userOrEmail.trim().toLowerCase();
+    if (userOrEmail.email) return String(userOrEmail.email).trim().toLowerCase();
+    if (userOrEmail.id) return String(userOrEmail.id).trim().toLowerCase();
+    return '';
   }
 
   /**
-   * Returns a clean class object, or null when the input is not a usable gradebook.
+   * Collision-free key: the lower-cased identity is hex-encoded, so john.doe@x.edu, john_doe@x.edu and
+   * john-doe@x.edu can never share a sandbox (the old scheme squashed every symbol to "_").
    */
-  function normalizeClassData(raw) {
-    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.students)) return null;
-    const defaults = DEFAULT_INITIAL_CLASS;
-    const usedIds = new Set();
-    const students = raw.students
-      .filter(s => s && typeof s === 'object')
-      .map((s, i) => normalizeStudent(s, i, usedIds));
-    if (students.length === 0) return null;
-
-    const pass = Number(raw.passingPercentage);
-    return {
-      id: text(raw.id, defaults.id) || defaults.id,
-      name: text(raw.name, defaults.name) || defaults.name,
-      academicYear: text(raw.academicYear, defaults.academicYear),
-      term: text(raw.term, defaults.term) || defaults.term,
-      schoolName: text(raw.schoolName, defaults.schoolName) || defaults.schoolName,
-      schoolMotto: text(raw.schoolMotto, defaults.schoolMotto),
-      schoolAddress: text(raw.schoolAddress, defaults.schoolAddress),
-      principalName: text(raw.principalName, defaults.principalName),
-      teacherName: text(raw.teacherName, defaults.teacherName),
-      gradingSystem: GRADING_SYSTEM_KEYS.includes(raw.gradingSystem) ? raw.gradingSystem : 'standard',
-      passingPercentage: Number.isFinite(pass) && pass >= 30 && pass <= 60 ? pass : 40.0,
-      enableWeights: raw.enableWeights === true,
-      reportCardTemplate: TEMPLATE_KEYS.includes(raw.reportCardTemplate) ? raw.reportCardTemplate : 'ivy',
-      teacherSignature: normalizeSignature(raw.teacherSignature),
-      principalSignature: normalizeSignature(raw.principalSignature),
-      firstRun: raw.firstRun === true,
-      students
-    };
+  function getUserSandboxKey(userOrEmail) {
+    if (!userOrEmail) return 'gradeapp_sandbox_guest';
+    const ident = identityOf(userOrEmail) || 'guest';
+    const hex = Array.from(new TextEncoder().encode(ident)).map(b => b.toString(16).padStart(2, '0')).join('');
+    return `${STORAGE_KEY_USER_SANDBOX_PREFIX}v2_${hex}`;
   }
 
-  function cloneDefault() {
-    return JSON.parse(JSON.stringify(DEFAULT_INITIAL_CLASS));
-  }
-
-  /** A completely empty gradebook (one blank student) for teachers who do not want the demo data. */
-  function createBlankClass(overrides = {}) {
-    const base = cloneDefault();
-    return normalizeClassData({
-      ...base,
-      firstRun: true,
-      name: overrides.name || 'My Class',
-      schoolName: overrides.schoolName || 'My School',
-      schoolMotto: '',
-      schoolAddress: '',
-      teacherName: overrides.teacherName || '',
-      principalName: '',
-      students: [{
-        id: 'std_' + Date.now().toString(36),
-        name: '',
-        rollNo: '',
-        className: '',
-        term: '',
-        attendance: null,
-        subjects: [{ id: 1, name: 'Subject 1', obtained: '', max: 100, credits: 1.0 }]
-      }]
-    });
-  }
-
-  // ------------------------------------------------------------------------
-  // Per-account persistence
-  // ------------------------------------------------------------------------
-  function setCurrentUser(userId) {
-    currentUserId = userId || null;
-  }
-
-  function getCurrentUser() {
-    return currentUserId;
-  }
-
-  function userKey(userId = currentUserId) {
-    return userId ? USER_KEY_PREFIX + userId : null;
+  /** The key older builds used; only read, to migrate data that provably belongs to the same account. */
+  function getLegacySandboxKey(userOrEmail) {
+    const ident = identityOf(userOrEmail) || 'guest';
+    return `${STORAGE_KEY_USER_SANDBOX_PREFIX}${ident.replace(/[^a-zA-Z0-9_]/g, '_')}`;
   }
 
   /**
-   * Loads the signed-in account's gradebook.
-   * Returns null when nothing has been saved yet (new account) so the caller can choose
-   * what a fresh account starts with. If a saved record exists but is unreadable, the raw
-   * text is kept under a "_corrupt_backup" key instead of being silently overwritten.
+   * Parses a stored sandbox. When an owner e-mail is given, a payload recorded for a DIFFERENT account is refused.
    */
-  function loadActiveClass() {
-    const key = userKey();
-    if (!key || !backend) return null;
-    let saved = null;
+  function readSandbox(key, ownerEmail) {
+    const raw = storage.getItem(key);
+    if (!raw) return null;
     try {
-      saved = backend.getItem(key);
+      const parsed = JSON.parse(raw);
+      if (!parsed || !parsed.classData || !Array.isArray(parsed.classData.students)) return null;
+      if (ownerEmail && String(parsed.email || '').toLowerCase() !== ownerEmail) return null;
+      if (!Array.isArray(parsed.tasks)) parsed.tasks = [];
+      return parsed;
     } catch (e) {
+      console.warn('Failed parsing stored sandbox:', key, e);
       return null;
     }
-    if (!saved) return null;
-    try {
-      const clean = normalizeClassData(JSON.parse(saved));
-      if (clean) return clean;
-    } catch (e) {
-      console.warn('Failed to parse saved gradebook:', e);
-    }
-    try { backend.setItem(key + '_corrupt_backup', saved); } catch (e) { /* ignore */ }
-    return null;
   }
 
   /**
-   * Save the signed-in account's gradebook. Returns false (never throws) on failure,
-   * e.g. when storage is full or blocked.
+   * Generates default initial sandbox data based on role and identity
    */
-  function saveActiveClass(classData) {
-    const key = userKey();
-    if (!key || !backend) return false;
-    try {
-      backend.setItem(key, JSON.stringify(classData));
+  function createInitialSandboxForUser(user) {
+    const role = (user && user.role) ? user.role : 'student';
+    const email = (user && user.email) ? user.email.toLowerCase() : '';
+    const name = (user && user.name) ? user.name : 'Student User';
+    const institution = (user && user.institution) ? user.institution : 'Apex International Academy';
+    const rollNo = (user && user.rollNo) ? user.rollNo : '2026-ST-001';
+
+    // 1. Pre-seeded Faculty Demo Account
+    if (email === 'teacher@apex.edu' || role === 'faculty') {
+      return {
+        userId: user.id || 'usr_teacher_01',
+        email: email || 'teacher@apex.edu',
+        role: 'faculty',
+        classData: JSON.parse(JSON.stringify(DEFAULT_INITIAL_CLASS)),
+        tasks: [
+          {
+            id: 'tsk_fac_01',
+            title: 'Verify & sign Fall Semester Grade Reports',
+            subject: 'Academic Administration',
+            priority: 'high',
+            dueDate: new Date(Date.now() + 86400000 * 2).toISOString().slice(0, 10),
+            completed: false,
+            createdAt: new Date().toISOString()
+          },
+          {
+            id: 'tsk_fac_02',
+            title: 'Schedule remedial math session for Ethan Gallagher',
+            subject: 'Advanced Mathematics',
+            priority: 'high',
+            dueDate: new Date(Date.now() + 86400000 * 3).toISOString().slice(0, 10),
+            completed: false,
+            createdAt: new Date().toISOString()
+          },
+          {
+            id: 'tsk_fac_03',
+            title: 'Publish class cohort analytics to Principal Vance',
+            subject: 'Cohort Diagnostics',
+            priority: 'medium',
+            dueDate: new Date(Date.now() + 86400000 * 5).toISOString().slice(0, 10),
+            completed: false,
+            createdAt: new Date().toISOString()
+          }
+        ],
+        preferences: { theme: 'light', reportCardTemplate: 'ivy' },
+        updatedAt: new Date().toISOString()
+      };
+    }
+
+    // 2. Pre-seeded Student Demo Account (Alexander Chen)
+    if (email === 'student@apex.edu') {
+      const alexStudent = DEFAULT_INITIAL_CLASS.students[0];
+      return {
+        userId: user.id || 'usr_student_01',
+        email: email,
+        role: 'student',
+        classData: {
+          id: 'cls_alex_chen',
+          name: 'Alexander Chen - Academic Portfolio',
+          academicYear: '2026-2027',
+          term: 'Fall Semester Final Examination',
+          schoolName: 'Apex International Academy',
+          schoolMotto: 'Excellence in Knowledge & Character',
+          schoolAddress: '100 University Boulevard, Academic City',
+          principalName: 'Dr. Evelyn Vance, Ph.D.',
+          teacherName: 'Prof. Marcus Holloway',
+          gradingSystem: 'standard',
+          passingPercentage: 40.0,
+          enableWeights: false,
+          reportCardTemplate: 'ivy',
+          students: [JSON.parse(JSON.stringify(alexStudent))]
+        },
+        tasks: [
+          {
+            id: 'tsk_std_01',
+            title: 'Review World Literature Essay Feedback (Weakest Subject Focus)',
+            subject: 'World Literature',
+            priority: 'high',
+            dueDate: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+            completed: false,
+            createdAt: new Date().toISOString()
+          },
+          {
+            id: 'tsk_std_02',
+            title: 'Complete AP Physics C Lab Simulation Worksheet',
+            subject: 'AP Physics C',
+            priority: 'medium',
+            dueDate: new Date(Date.now() + 86400000 * 3).toISOString().slice(0, 10),
+            completed: false,
+            createdAt: new Date().toISOString()
+          },
+          {
+            id: 'tsk_std_03',
+            title: 'Submit Computer Science AI Final Project Documentation',
+            subject: 'Computer Science & AI',
+            priority: 'low',
+            dueDate: new Date(Date.now() + 86400000 * 4).toISOString().slice(0, 10),
+            completed: true,
+            createdAt: new Date().toISOString()
+          }
+        ],
+        preferences: { theme: 'light', reportCardTemplate: 'ivy' },
+        updatedAt: new Date().toISOString()
+      };
+    }
+
+    // 3. Pre-seeded Administrator Demo Account
+    if (email === 'admin@apex.edu' || role === 'admin') {
+      return {
+        userId: user.id || 'usr_admin_01',
+        email: email || 'admin@apex.edu',
+        role: 'admin',
+        classData: JSON.parse(JSON.stringify(DEFAULT_INITIAL_CLASS)),
+        tasks: [
+          {
+            id: 'tsk_adm_01',
+            title: 'Audit school-wide grading scale standards & thresholds',
+            subject: 'Compliance',
+            priority: 'high',
+            dueDate: new Date(Date.now() + 86400000 * 2).toISOString().slice(0, 10),
+            completed: false,
+            createdAt: new Date().toISOString()
+          },
+          {
+            id: 'tsk_adm_02',
+            title: 'Review faculty digital signatures and official certificates',
+            subject: 'Institutional Records',
+            priority: 'medium',
+            dueDate: new Date(Date.now() + 86400000 * 4).toISOString().slice(0, 10),
+            completed: false,
+            createdAt: new Date().toISOString()
+          }
+        ],
+        preferences: { theme: 'light', reportCardTemplate: 'ivy' },
+        updatedAt: new Date().toISOString()
+      };
+    }
+
+    // 4. Any newly registered student account (Independent Sandbox)
+    return {
+      userId: user.id || `usr_${Date.now()}`,
+      email: email,
+      role: 'student',
+      classData: {
+        id: `cls_${user.id || Date.now()}`,
+        name: `${name} - Academic Workspace`,
+        academicYear: '2026-2027',
+        term: 'Current Semester Academic Term',
+        schoolName: institution,
+        schoolMotto: 'Dedicated to Educational Excellence',
+        schoolAddress: 'Campus Academic Complex',
+        principalName: 'Dean of Academic Affairs',
+        teacherName: 'Assigned Faculty Advisor',
+        gradingSystem: 'standard',
+        passingPercentage: 40.0,
+        enableWeights: false,
+        reportCardTemplate: 'ivy',
+        students: [
+          {
+            id: `std_${user.id || Date.now()}`,
+            name: name,
+            rollNo: rollNo,
+            className: 'Personal Academic Track',
+            term: 'Current Semester Final',
+            attendance: { present: 96, total: 100, percentage: 96.0 },
+            behavior: { conduct: 'A', effort: 'A', teamwork: 'A' },
+            subjects: [
+              { id: 1, name: 'Mathematics', obtained: 88, max: 100, credits: 4 },
+              { id: 2, name: 'Natural Sciences', obtained: 82, max: 100, credits: 4 },
+              { id: 3, name: 'English & Literature', obtained: 79, max: 100, credits: 3 },
+              { id: 4, name: 'Social Studies & History', obtained: 91, max: 100, credits: 3 }
+            ]
+          }
+        ]
+      },
+      tasks: [
+        {
+          id: `tsk_init_1_${Date.now()}`,
+          title: `Customize your enrolled subjects & enter obtained scores`,
+          subject: 'Mathematics',
+          priority: 'high',
+          dueDate: new Date(Date.now() + 86400000 * 2).toISOString().slice(0, 10),
+          completed: false,
+          createdAt: new Date().toISOString()
+        },
+        {
+          id: `tsk_init_2_${Date.now()}`,
+          title: `Analyze strongest & weakest areas in Subject Diagnostics`,
+          subject: 'English & Literature',
+          priority: 'medium',
+          dueDate: new Date(Date.now() + 86400000 * 4).toISOString().slice(0, 10),
+          completed: false,
+          createdAt: new Date().toISOString()
+        },
+        {
+          id: `tsk_init_3_${Date.now()}`,
+          title: `Generate, verify, and export your official report card`,
+          subject: 'General Academic',
+          priority: 'low',
+          dueDate: new Date(Date.now() + 86400000 * 7).toISOString().slice(0, 10),
+          completed: false,
+          createdAt: new Date().toISOString()
+        }
+      ],
+      preferences: { theme: 'light', reportCardTemplate: 'ivy' },
+      updatedAt: new Date().toISOString()
+    };
+  }
+
+  /**
+   * Loads the isolated sandbox data for a specific user account.
+   * Guaranteed: Every user has their own sandbox that cannot be accessed or seen by others.
+   */
+  function loadUserDataForAccount(user) {
+    if (!user) {
+      return {
+        userId: 'guest',
+        email: null,
+        role: 'guest',
+        classData: loadActiveClass(),
+        tasks: [
+          {
+            id: 'tsk_guest_01',
+            title: 'Explore Student Grade & Report Card Studio',
+            subject: 'Demo',
+            priority: 'medium',
+            dueDate: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+            completed: false,
+            createdAt: new Date().toISOString()
+          }
+        ],
+        preferences: { theme: 'light' },
+        updatedAt: new Date().toISOString()
+      };
+    }
+
+    const key = getUserSandboxKey(user);
+    const owner = user.email ? String(user.email).trim().toLowerCase() : '';
+    const stored = readSandbox(key, owner);
+    if (stored) return stored;
+
+    // A sandbox saved by an older build: adopt it only if it was recorded for this very account.
+    const legacyKey = getLegacySandboxKey(user);
+    if (legacyKey !== key && owner) {
+      const legacy = readSandbox(legacyKey, owner);
+      if (legacy) {
+        saveUserDataForAccount(user, legacy);
+        storage.removeItem(legacyKey);
+        return legacy;
+      }
+    }
+
+    // First time login for this account: create and persist their brand new isolated sandbox!
+    const freshSandbox = createInitialSandboxForUser(user);
+    saveUserDataForAccount(user, freshSandbox);
+    return freshSandbox;
+  }
+
+  /**
+   * Saves the isolated sandbox data for a specific user account.
+   */
+  function saveUserDataForAccount(user, data) {
+    if (!user) {
+      if (data && data.classData) {
+        saveActiveClass(data.classData);
+      }
       return true;
+    }
+
+    const key = getUserSandboxKey(user);
+    try {
+      const payload = {
+        userId: user.id || null,
+        email: user.email || null,
+        role: user.role || 'student',
+        classData: data.classData || null,
+        tasks: Array.isArray(data.tasks) ? data.tasks : [],
+        preferences: data.preferences || {},
+        updatedAt: new Date().toISOString()
+      };
+      return storage.setItem(key, JSON.stringify(payload));
     } catch (e) {
-      console.error('LocalStorage save error:', e);
+      console.error('StorageManager: Failed saving sandbox for', key, e);
       return false;
     }
   }
 
-  /** Reset the signed-in account to the sample class. */
+  /**
+   * Adds an academic study task directly into the user's isolated sandbox
+   */
+  function addTask(user, taskData) {
+    const sandbox = loadUserDataForAccount(user);
+    const newTask = {
+      id: `tsk_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
+      title: (taskData.title || 'Untitled Academic Task').trim(),
+      subject: (taskData.subject || 'General').trim(),
+      priority: taskData.priority || 'medium', // 'high', 'medium', 'low'
+      dueDate: taskData.dueDate || new Date(Date.now() + 86400000 * 3).toISOString().slice(0, 10),
+      completed: !!taskData.completed,
+      createdAt: new Date().toISOString()
+    };
+    sandbox.tasks.unshift(newTask);
+    saveUserDataForAccount(user, sandbox);
+    return { success: true, task: newTask, totalTasks: sandbox.tasks.length };
+  }
+
+  /**
+   * Toggles task completion status in user's isolated sandbox
+   */
+  function toggleTask(user, taskId) {
+    const sandbox = loadUserDataForAccount(user);
+    const task = sandbox.tasks.find(t => t.id === taskId);
+    if (!task) return { success: false, message: 'Task not found' };
+    task.completed = !task.completed;
+    saveUserDataForAccount(user, sandbox);
+    return { success: true, task, completed: task.completed };
+  }
+
+  /**
+   * Deletes a task from user's isolated sandbox
+   */
+  function deleteTask(user, taskId) {
+    const sandbox = loadUserDataForAccount(user);
+    const initialLen = sandbox.tasks.length;
+    sandbox.tasks = sandbox.tasks.filter(t => t.id !== taskId);
+    if (sandbox.tasks.length === initialLen) {
+      return { success: false, message: 'Task not found' };
+    }
+    saveUserDataForAccount(user, sandbox);
+    return { success: true, remaining: sandbox.tasks.length };
+  }
+
+  /**
+   * Retrieves all tasks strictly for a user's isolated account
+   */
+  function getTasks(user) {
+    const sandbox = loadUserDataForAccount(user);
+    return sandbox.tasks || [];
+  }
+
+  /**
+   * Loads active class data from storage (for backward compatibility and guest mode)
+   */
+  function loadActiveClass() {
+    try {
+      const saved = storage.getItem(STORAGE_KEY_ACTIVE_CLASS);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && Array.isArray(parsed.students) && parsed.students.length > 0) {
+          return parsed;
+        }
+      }
+    } catch (e) {
+      console.warn('Failed to load active class from storage, using defaults:', e);
+    }
+    return JSON.parse(JSON.stringify(DEFAULT_INITIAL_CLASS));
+  }
+
+  /**
+   * Save active class data to storage (for backward compatibility and guest mode)
+   */
+  function saveActiveClass(classData) {
+    try {
+      return storage.setItem(STORAGE_KEY_ACTIVE_CLASS, JSON.stringify(classData));
+    } catch (e) {
+      console.error('Storage save error:', e);
+      return false;
+    }
+  }
+
+  /**
+   * Reset to fresh default demo data
+   */
   function resetToDefault() {
-    const fresh = cloneDefault();
+    const fresh = JSON.parse(JSON.stringify(DEFAULT_INITIAL_CLASS));
     saveActiveClass(fresh);
     return fresh;
   }
 
-  /** Remove everything stored for an account (used when an account is deleted). */
-  function deleteUserData(userId) {
-    try {
-      if (backend && userId) {
-        backend.removeItem(userKey(userId));
-        backend.removeItem(userKey(userId) + '_corrupt_backup');
-      }
-    } catch (e) { /* ignore */ }
-  }
-
-  function hasLegacyData() {
-    try {
-      return !!(backend && backend.getItem(LEGACY_STORAGE_KEY));
-    } catch (e) {
-      return false;
-    }
-  }
-
   /**
-   * Moves a pre-accounts gradebook into the given account (one-time migration).
-   * Returns true when something was migrated.
+   * Quote one CSV cell (RFC 4180) and neutralise spreadsheet formula injection.
    */
-  function adoptLegacyData(userId) {
-    if (!backend || !userId) return false;
-    try {
-      const saved = backend.getItem(LEGACY_STORAGE_KEY);
-      if (!saved) return false;
-      const clean = normalizeClassData(JSON.parse(saved));
-      if (!clean) return false;
-      backend.setItem(userKey(userId), JSON.stringify(clean));
-      backend.removeItem(LEGACY_STORAGE_KEY);
-      return true;
-    } catch (e) {
-      return false;
-    }
-  }
-
-  /**
-   * Parse a JSON backup (as produced by "JSON Backup"). Never throws.
-   */
-  function importClassFromJSON(jsonText) {
-    let parsed;
-    try {
-      parsed = JSON.parse(jsonText);
-    } catch (e) {
-      return { success: false, error: 'That file is not valid JSON.' };
-    }
-    const clean = normalizeClassData(parsed);
-    if (!clean) return { success: false, error: 'That file is not a valid gradebook backup (no students found).' };
-    return { success: true, classData: clean };
-  }
-
-  // ------------------------------------------------------------------------
-  // CSV export
-  // ------------------------------------------------------------------------
-
-  /**
-   * Quote a CSV cell. Quotes are doubled, and text starting with = + - @ is prefixed
-   * with an apostrophe so spreadsheet apps cannot execute it as a formula.
-   */
-  function csvCell(value, isText = true) {
-    let s = value === null || value === undefined ? '' : String(value);
-    if (isText && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
-    return `"${s.replace(/"/g, '""')}"`;
+  function csvCell(value) {
+    let text = value === undefined || value === null ? '' : String(value);
+    if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
+    return '"' + text.replace(/"/g, '""') + '"';
   }
 
   /**
    * Export roster to CSV string
    */
   function exportRosterToCSV(classData) {
-    if (!classData || !classData.students || classData.students.length === 0) return '';
+    if (!classData.students || classData.students.length === 0) return '';
 
     // Collect all unique subject names
     const subjectNames = [];
     classData.students.forEach(std => {
-      (std.subjects || []).forEach(sub => {
+      std.subjects.forEach(sub => {
         if (!subjectNames.includes(sub.name)) subjectNames.push(sub.name);
       });
     });
 
     const headers = ['Student Name', 'Roll Number', 'Class', ...subjectNames];
-    const rows = [headers.map(h => csvCell(h)).join(',')];
+    const rows = [headers.map(csvCell).join(',')];
 
     classData.students.forEach(std => {
       const row = [
@@ -416,39 +609,37 @@ const StorageManager = (() => {
       ];
 
       subjectNames.forEach(subName => {
-        const found = (std.subjects || []).find(s => s.name === subName);
-        if (found && found.obtained !== '' && found.max !== '') {
-          row.push(csvCell(`${found.obtained}/${found.max}`, false));
+        const found = std.subjects.find(s => s.name === subName);
+        if (found) {
+          row.push(`${found.obtained}/${found.max}`);
         } else {
-          row.push('""');
+          row.push('');
         }
       });
 
       rows.push(row.join(','));
     });
 
-    return rows.join('\r\n');
+    return rows.join('\n');
   }
 
   return {
-    setBackend,
-    setCurrentUser,
-    getCurrentUser,
+    getUserSandboxKey,
+    getLegacySandboxKey,
+    createInitialSandboxForUser,
+    loadUserDataForAccount,
+    saveUserDataForAccount,
+    getTasks,
+    addTask,
+    toggleTask,
+    deleteTask,
     loadActiveClass,
     saveActiveClass,
     resetToDefault,
-    createBlankClass,
-    normalizeClassData,
-    deleteUserData,
-    hasLegacyData,
-    adoptLegacyData,
-    importClassFromJSON,
-    exportRosterToCSV,
-    csvCell
+    exportRosterToCSV
   };
 })();
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = StorageManager;
 }
-

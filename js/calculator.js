@@ -11,11 +11,6 @@
  */
 
 const GradeCalculator = (() => {
-  // SHA-256 is a browser global (js/sha256.js); under Node it has to be required.
-  const Hasher = (typeof Sha256 !== 'undefined')
-    ? Sha256
-    : (typeof require === 'function' ? require('./sha256.js') : null);
-
   // 1. Grading Scale Systems
   const GRADING_SYSTEMS = {
     us: {
@@ -73,11 +68,6 @@ const GradeCalculator = (() => {
 
   const DEFAULT_PASSING_PERCENTAGE = 40.0;
 
-  /** Round half-up to 2 decimals without binary-float surprises (2.675 -> 2.68, not 2.67). */
-  function round2(x) {
-    return Math.round((x + Number.EPSILON) * 100) / 100;
-  }
-
   /**
    * Determine grade info based on selected scale
    */
@@ -106,7 +96,7 @@ const GradeCalculator = (() => {
       return { hasTarget: false, message: 'Currently at peak grade tier.' };
     }
     const nextTier = higherTiers[0];
-    const deficit = round2(nextTier.min - clamped);
+    const deficit = parseFloat((nextTier.min - clamped).toFixed(2));
     return {
       hasTarget: true,
       nextGrade: nextTier.grade,
@@ -117,26 +107,22 @@ const GradeCalculator = (() => {
   }
 
   /**
-   * Evaluate single subject with optional weighting / credits.
-   * A max of 0 (or anything non-numeric) is never silently turned into 100:
-   * the percentage is simply 0 so the zero-division guard really is a guard.
+   * Evaluate single subject with optional weighting / credits
    */
   function evaluateSubject(marksObtained, maxMarks = 100, credits = 1.0, passThresholdPct = DEFAULT_PASSING_PERCENTAGE, systemKey = 'standard') {
-    const obtained = Number.isFinite(parseFloat(marksObtained)) ? parseFloat(marksObtained) : 0;
-    const parsedMax = parseFloat(maxMarks);
-    const max = Number.isFinite(parsedMax) ? parsedMax : 100;
-    const parsedCredits = parseFloat(credits);
-    const creditWeight = Math.max(0.1, Number.isFinite(parsedCredits) && parsedCredits > 0 ? parsedCredits : 1.0);
+    const obtained = parseFloat(marksObtained) || 0;
+    const max = parseFloat(maxMarks) || 100;
+    const creditWeight = Math.max(0.1, parseFloat(credits) || 1.0);
     const percentage = max > 0 ? (obtained / max) * 100 : 0;
     const gradeInfo = getGradeInfo(percentage, systemKey);
-    const isPassed = max > 0 && percentage >= passThresholdPct;
+    const isPassed = percentage >= passThresholdPct;
     const nextTarget = getNextGradeTarget(percentage, systemKey);
 
     return {
-      obtained: round2(obtained),
-      max: round2(max),
+      obtained: parseFloat(obtained.toFixed(2)),
+      max: parseFloat(max.toFixed(2)),
       credits: creditWeight,
-      percentage: round2(percentage),
+      percentage: parseFloat(percentage.toFixed(2)),
       grade: gradeInfo.grade,
       gpa: gradeInfo.gpa,
       label: gradeInfo.label,
@@ -149,7 +135,6 @@ const GradeCalculator = (() => {
    * Challenge Feature:
    * Identifies student's strongest and weakest subjects with deep diagnostic analysis,
    * deviation from student's mean, and personalized action plans.
-   * Always returns a `recommendations` object so callers never have to guard for it.
    */
   function identifyStrongestAndWeakest(evaluatedSubjects, overallPercentage = 0, systemKey = 'standard') {
     if (!evaluatedSubjects || evaluatedSubjects.length === 0) {
@@ -157,15 +142,15 @@ const GradeCalculator = (() => {
         strongest: [],
         weakest: [],
         isUniform: false,
+        summary: 'No subject scores provided.',
         highestPercentage: 0,
         lowestPercentage: 0,
         spread: 0,
         subjectsWithDeviation: [],
-        summary: 'No subject scores provided.',
         recommendations: {
-          strengthTip: 'Enter marks to calculate strengths.',
-          weaknessTip: 'Enter marks to calculate focus areas.',
-          actionPlan: ''
+          strengthTip: 'Add subjects and marks to unlock strength insights.',
+          weaknessTip: 'Add subjects and marks to unlock improvement insights.',
+          actionPlan: 'Enter at least two subjects to compare relative performance.'
         }
       };
     }
@@ -188,9 +173,9 @@ const GradeCalculator = (() => {
         spread: 0,
         subjectsWithDeviation: withDeviation,
         recommendations: {
-          strengthTip: `Only one subject (${single.name}) has been evaluated, so there is nothing to compare it against yet.`,
-          weaknessTip: 'Add more subjects to unlock strongest / weakest subject diagnostics.',
-          actionPlan: 'Enter the remaining subjects for a complete picture.'
+          strengthTip: `Only ${single.name} is evaluated so far (${single.percentage}%). Add more subjects to compare relative strengths.`,
+          weaknessTip: 'Add additional subjects to identify a relative weakest area.',
+          actionPlan: 'Enter at least two subjects to unlock a personalised recovery plan.'
         }
       };
     }
@@ -237,8 +222,8 @@ const GradeCalculator = (() => {
     const strongNames = strongest.map(s => s.name).join(', ');
     const weakNames = weakest.map(s => s.name).join(', ');
     const weakSubject = weakest[0];
-    const targetMsg = weakSubject.nextTarget && weakSubject.nextTarget.hasTarget
-      ? weakSubject.nextTarget.message
+    const targetMsg = weakSubject.nextTarget.hasTarget 
+      ? weakSubject.nextTarget.message 
       : 'Focus on mastering core fundamentals.';
 
     return {
@@ -249,98 +234,41 @@ const GradeCalculator = (() => {
   }
 
   /**
-   * Teacher remarks. Every tone ("balanced", "encouraging", "rigorous") now has its
-   * own wording for every performance band (previously only one band reacted to the tone).
-   */
-  const REMARKS = {
-    manyFailed: {
-      balanced: () => 'Academic performance requires urgent intervention. Consistent attendance, structured remedial classes, and active parent-teacher collaboration are vital for progress.',
-      encouraging: () => 'This term was a real challenge, but every setback is a starting point. With steady support, regular attendance and small daily goals, a strong recovery is entirely possible.',
-      rigorous: () => 'Performance is below the required standard in multiple subjects. Mandatory remedial classes, a supervised study timetable and a parent-teacher review are required before the next assessment.'
-    },
-    oneFailed: {
-      balanced: (s, w) => `Good overall effort, but supplemental attention is required in ${w} to satisfy all advancement criteria. Revision of basic fundamentals is recommended.`,
-      encouraging: (s, w) => `You have shown real ability across most subjects. A little extra time on ${w} will turn this into a full pass - you can absolutely do it!`,
-      rigorous: (s, w) => `The minimum standard was not met in ${w}. A re-assessment is required and the fundamentals of the subject must be revised systematically.`
-    },
-    band90: {
-      balanced: () => 'Outstanding academic record. Demonstrates mastery across all evaluated competencies. Highly commended for intellectual curiosity and leadership.',
-      encouraging: (s) => `A truly stellar academic performance! Your outstanding dedication, creative thinking, and brilliant flair in ${s} set an inspiring benchmark for the class.`,
-      rigorous: (s) => `Exceptional results with mastery demonstrated across the curriculum, led by ${s}. Continue to seek out advanced, research-level challenges.`
-    },
-    band80: {
-      balanced: (s, w) => `Commendable academic standing with impressive depth in ${s}. Continued focus on ${w} will position the student for top honors.`,
-      encouraging: (s, w) => `Wonderful work this term - your strength in ${s} really shines! Keep building confidence in ${w} and the very top grades are within reach.`,
-      rigorous: (s, w) => `Strong results, particularly in ${s}. The gap to the top tier is ${w}; targeted, disciplined practice there is expected next term.`
-    },
-    band70: {
-      balanced: (s, w) => `Solid and steady progress throughout the term. Demonstrates good conceptual clarity. With disciplined revision in ${w}, higher tiers are well within reach.`,
-      encouraging: (s, w) => `Great progress this term! You are building a solid foundation. With a little extra revision in ${w}, you will climb even higher.`,
-      rigorous: (s, w) => `Satisfactory standard with room to improve. Systematic revision of ${w} and more rigorous exam preparation are required to reach the next band.`
-    },
-    band60: {
-      balanced: () => 'Satisfactory performance. The student has shown capability, but greater consistency and homework completion will elevate results significantly.',
-      encouraging: () => 'You have shown that you are capable of good work. Keep up your effort, finish every homework task, and your results will keep improving!',
-      rigorous: () => 'Performance is adequate but inconsistent. Complete all assigned work on time and show greater consistency in assessments.'
-    },
-    band50: {
-      balanced: () => 'Meets standard passing benchmark. A structured study timetable and active participation in class discussions are recommended for the coming term.',
-      encouraging: () => 'You have passed - well done! A simple weekly study plan and joining in more class discussions can help you grow even more next term.',
-      rigorous: () => 'Only the minimum benchmark has been met. A structured study timetable and active class participation are expected next term.'
-    },
-    bandLow: {
-      balanced: () => 'Passing marginally. Immediate remedial tutoring and focused practice in core areas are strongly urged before subsequent evaluations.',
-      encouraging: () => 'You made it through this term, and that takes effort. With extra tutoring and focused practice in the core areas, you can build real momentum.',
-      rigorous: () => 'A marginal pass. Immediate remedial tutoring and sustained, focused practice in core areas are required before the next evaluation.'
-    }
-  };
-
-  /**
    * Generates dynamic teacher evaluative comments based on performance tier and tone
    */
   function generateTeacherRemarks(overallPercentage, failedCount, strongestSub, weakestSub, tone = 'balanced') {
-    const t = ['balanced', 'encouraging', 'rigorous'].includes(tone) ? tone : 'balanced';
-    let band;
-    if (failedCount > 1) band = 'manyFailed';
-    else if (failedCount === 1) band = 'oneFailed';
-    else if (overallPercentage >= 90) band = 'band90';
-    else if (overallPercentage >= 80) band = 'band80';
-    else if (overallPercentage >= 70) band = 'band70';
-    else if (overallPercentage >= 60) band = 'band60';
-    else if (overallPercentage >= 50) band = 'band50';
-    else band = 'bandLow';
-    return REMARKS[band][t](strongestSub, weakestSub);
-  }
+    if (failedCount > 1) {
+      return 'Academic performance requires urgent intervention. Consistent attendance, structured remedial classes, and active parent-teacher collaboration are vital for progress.';
+    }
+    if (failedCount === 1) {
+      return `Good overall effort, but supplemental attention is required in ${weakestSub} to satisfy all advancement criteria. Revision of basic fundamentals is recommended.`;
+    }
 
-  /**
-   * Tamper-evident verification code: a SHA-256 digest of every value printed on the card
-   * (identity, scale and each subject's name/marks/maximum).  Changing any mark, name or
-   * roll number changes the code, and the same record always yields the same code.
-   */
-  function computeVerificationCode(studentInfo, evaluatedSubjects, overallPercentage, systemKey) {
-    const canonical = JSON.stringify({
-      roll: String(studentInfo.rollNo || '').trim(),
-      name: String(studentInfo.name || '').trim().toLowerCase(),
-      scale: systemKey,
-      pct: overallPercentage,
-      subjects: evaluatedSubjects.map(s => [s.name, s.obtained, s.max])
-    });
-    const digest = Hasher ? Hasher.hex(canonical).toUpperCase() : '00000000000000000000';
-    return `REP-${digest.slice(0, 4)}-${digest.slice(4, 8)}-${digest.slice(8, 12)}`;
+    if (overallPercentage >= 90) {
+      if (tone === 'encouraging') {
+        return `A truly stellar academic performance! Your outstanding dedication, creative thinking, and brilliant flair in ${strongestSub} set an inspiring benchmark for the class.`;
+      }
+      return `Outstanding academic record. Demonstrates mastery across all evaluated competencies. Highly commended for intellectual curiosity and leadership.`;
+    } else if (overallPercentage >= 80) {
+      return `Commendable academic standing with impressive depth in ${strongestSub}. Continued focus on ${weakestSub} will position the student for top honors.`;
+    } else if (overallPercentage >= 70) {
+      return `Solid and steady progress throughout the term. Demonstrates good conceptual clarity. With disciplined revision in ${weakestSub}, higher tiers are well within reach.`;
+    } else if (overallPercentage >= 60) {
+      return `Satisfactory performance. The student has shown capability, but greater consistency and homework completion will elevate results significantly.`;
+    } else if (overallPercentage >= 50) {
+      return `Meets standard passing benchmark. A structured study timetable and active participation in class discussions are recommended for the coming term.`;
+    } else {
+      return `Passing marginally. Immediate remedial tutoring and focused practice in core areas are strongly urged before subsequent evaluations.`;
+    }
   }
 
   /**
    * Complete individual student report card generation
-   * options: systemKey, passingPercentage, remarksTone, useWeights (default true)
    */
   function generateReportCard(studentInfo, rawSubjects, options = {}) {
-    const info = studentInfo || {};
-    const systemKey = GRADING_SYSTEMS[options.systemKey] ? options.systemKey : 'standard';
-    const passThresholdPct = Number.isFinite(Number(options.passingPercentage)) && Number(options.passingPercentage) > 0
-      ? Number(options.passingPercentage)
-      : DEFAULT_PASSING_PERCENTAGE;
+    const systemKey = options.systemKey || 'standard';
+    const passThresholdPct = options.passingPercentage || DEFAULT_PASSING_PERCENTAGE;
     const tone = options.remarksTone || 'balanced';
-    const useWeights = options.useWeights !== false;
 
     let totalObtained = 0;
     let totalMax = 0;
@@ -352,8 +280,7 @@ const GradeCalculator = (() => {
       const evalData = evaluateSubject(
         sub.obtained,
         sub.max,
-        // With weighting switched off every subject counts equally, regardless of stored credits.
-        useWeights ? sub.credits : 1.0,
+        sub.credits,
         passThresholdPct,
         systemKey
       );
@@ -367,18 +294,18 @@ const GradeCalculator = (() => {
 
       return {
         id: sub.id || index + 1,
-        name: typeof sub.name === 'string' && sub.name.trim() ? sub.name.trim() : `Subject ${index + 1}`,
+        name: sub.name ? sub.name.trim() : `Subject ${index + 1}`,
         ...evalData
       };
     });
 
-    const overallPercentage = totalMax > 0
-      ? round2((totalObtained / totalMax) * 100)
+    const overallPercentage = totalMax > 0 
+      ? parseFloat(((totalObtained / totalMax) * 100).toFixed(2)) 
       : 0;
 
     const overallGradeInfo = getGradeInfo(overallPercentage, systemKey);
-    const weightedGpa = totalCredits > 0
-      ? round2(totalWeightedPoints / totalCredits)
+    const weightedGpa = totalCredits > 0 
+      ? parseFloat((totalWeightedPoints / totalCredits).toFixed(2)) 
       : 0.0;
 
     // Determination of Pass/Fail/Distinction
@@ -386,12 +313,7 @@ const GradeCalculator = (() => {
     let statusClass = 'status-passed';
     let statusBadge = 'Passed';
 
-    if (evaluatedSubjects.length === 0) {
-      // Nothing to grade yet - never report "Passed" for an empty report.
-      status = 'INCOMPLETE';
-      statusClass = 'status-warning';
-      statusBadge = 'Pending';
-    } else if (overallPercentage >= 75 && failedSubjectsCount === 0) {
+    if (overallPercentage >= 75 && failedSubjectsCount === 0) {
       status = 'PASSED WITH DISTINCTION';
       statusClass = 'status-distinction';
       statusBadge = 'Distinction';
@@ -416,52 +338,47 @@ const GradeCalculator = (() => {
     const strongestName = insights.strongest.map(s => s.name).join(', ') || 'N/A';
     const weakestName = insights.weakest.map(s => s.name).join(', ') || 'N/A';
 
-    const teacherRemarks = evaluatedSubjects.length === 0
-      ? 'No marks have been entered yet.'
-      : generateTeacherRemarks(overallPercentage, failedSubjectsCount, strongestName, weakestName, tone);
+    const teacherRemarks = generateTeacherRemarks(
+      overallPercentage,
+      failedSubjectsCount,
+      strongestName,
+      weakestName,
+      tone
+    );
 
-    const verificationCode = computeVerificationCode(info, evaluatedSubjects, overallPercentage, systemKey);
-
-    const att = info.attendance;
-    const attendance = att && Number(att.total) > 0
-      ? {
-          present: Number(att.present) || 0,
-          total: Number(att.total),
-          percentage: parseFloat((((Number(att.present) || 0) / Number(att.total)) * 100).toFixed(1))
-        }
-      : { present: null, total: null, percentage: null };
+    // Generate unique verification code
+    const verificationCode = `REP-${new Date().getFullYear()}-${Math.abs((studentInfo.rollNo || '00').split('').reduce((a, b) => a + b.charCodeAt(0), 0) * 89 + Math.floor(overallPercentage * 13)).toString(36).toUpperCase()}`;
 
     return {
       student: {
-        id: info.id || 'std_' + Date.now(),
-        name: String(info.name || '').trim() || 'Student Name',
-        rollNo: String(info.rollNo || '').trim() || 'N/A',
-        className: String(info.className || '').trim() || 'General',
-        term: String(info.term || '').trim() || 'Academic Term',
-        schoolName: String(info.schoolName || '').trim() || 'School Name',
-        date: info.date || new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }),
-        attendance,
-        behavior: info.behavior || null
+        id: studentInfo.id || 'std_' + Date.now(),
+        name: studentInfo.name?.trim() || 'Student Name',
+        rollNo: studentInfo.rollNo?.trim() || 'N/A',
+        className: studentInfo.className?.trim() || 'General',
+        term: studentInfo.term?.trim() || 'Annual Term 2026',
+        schoolName: studentInfo.schoolName?.trim() || 'Apex International Academy',
+        date: studentInfo.date || new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }),
+        attendance: studentInfo.attendance || { present: 95, total: 100, percentage: 95.0 },
+        behavior: studentInfo.behavior || { conduct: 'A', effort: 'A', teamwork: 'B+' }
       },
       subjects: evaluatedSubjects,
       summary: {
-        totalObtained: round2(totalObtained),
-        totalMax: round2(totalMax),
+        totalObtained: parseFloat(totalObtained.toFixed(2)),
+        totalMax: parseFloat(totalMax.toFixed(2)),
         totalCredits: parseFloat(totalCredits.toFixed(1)),
         overallPercentage,
-        overallGrade: evaluatedSubjects.length === 0 ? '-' : overallGradeInfo.grade,
-        overallLabel: evaluatedSubjects.length === 0 ? '-' : overallGradeInfo.label,
+        overallGrade: overallGradeInfo.grade,
+        overallLabel: overallGradeInfo.label,
         overallRemarks: teacherRemarks,
         weightedGpa,
         status,
         statusBadge,
         statusClass,
-        isPassed: evaluatedSubjects.length > 0 && failedSubjectsCount === 0 && overallPercentage >= passThresholdPct,
+        isPassed: failedSubjectsCount === 0 && overallPercentage >= passThresholdPct,
         failedSubjectsCount,
         subjectCount: evaluatedSubjects.length,
         systemKey,
-        gradingSystemName: overallGradeInfo.scaleName,
-        weightsApplied: useWeights
+        gradingSystemName: overallGradeInfo.scaleName
       },
       insights,
       verificationCode,
@@ -469,22 +386,11 @@ const GradeCalculator = (() => {
     };
   }
 
-  /** Letter grades of a scale, best to worst (used for the histogram). */
-  function getGradeOrder(systemKey = 'standard') {
-    const scale = GRADING_SYSTEMS[systemKey] || GRADING_SYSTEMS.standard;
-    return scale.tiers.map(t => t.grade);
-  }
-
   /**
    * CLASSROOM / COHORT ANALYTICS
-   * Computes aggregated statistical metrics across a list of student records.
-   * Ranking uses standard competition ranking: students on the same percentage share a
-   * rank (1, 2, 2, 4 ...) instead of being split arbitrarily by roster order.
+   * Computes aggregated statistical metrics across a list of student records
    */
-  function computeCohortAnalytics(studentReports, systemKey = 'standard') {
-    const gradeOrder = getGradeOrder(systemKey);
-    const emptyDistribution = () => gradeOrder.reduce((acc, g) => { acc[g] = 0; return acc; }, {});
-
+  function computeCohortAnalytics(studentReports) {
     if (!studentReports || studentReports.length === 0) {
       return {
         studentCount: 0,
@@ -494,46 +400,41 @@ const GradeCalculator = (() => {
         highestScore: 0,
         lowestScore: 0,
         distinctionCount: 0,
-        gradeOrder,
-        gradeDistribution: emptyDistribution(),
-        topPerformers: [],
-        rankedStudents: []
+        gradeDistribution: {},
+        topPerformers: []
       };
     }
 
     const percentages = studentReports.map(r => r.summary.overallPercentage).sort((a, b) => a - b);
     const sum = percentages.reduce((acc, v) => acc + v, 0);
-    const avg = round2(sum / percentages.length);
+    const avg = parseFloat((sum / percentages.length).toFixed(2));
 
     // Median calculation
     const mid = Math.floor(percentages.length / 2);
     const median = percentages.length % 2 !== 0
       ? percentages[mid]
-      : round2((percentages[mid - 1] + percentages[mid]) / 2);
+      : parseFloat(((percentages[mid - 1] + percentages[mid]) / 2).toFixed(2));
 
     // Pass count & distinctions
     const passedCount = studentReports.filter(r => r.summary.isPassed).length;
-    const distinctionCount = studentReports.filter(r => String(r.summary.status).includes('DISTINCTION')).length;
+    const distinctionCount = studentReports.filter(r => r.summary.status.includes('DISTINCTION')).length;
     const passRate = parseFloat(((passedCount / studentReports.length) * 100).toFixed(1));
 
-    // Grade distribution counts (every grade of the active scale is present, even at 0)
-    const gradeDistribution = emptyDistribution();
+    // Grade distribution counts
+    const gradeDistribution = {};
     studentReports.forEach(r => {
       const g = r.summary.overallGrade;
       gradeDistribution[g] = (gradeDistribution[g] || 0) + 1;
     });
 
-    // Sort (stable: ties keep roster order) and assign competition ranks
+    // Top performers
     const sortedStudents = [...studentReports].sort((a, b) => b.summary.overallPercentage - a.summary.overallPercentage);
+
+    // Assign class rankings
     sortedStudents.forEach((r, idx) => {
-      const prev = idx > 0 ? sortedStudents[idx - 1] : null;
-      r.summary.classRank = prev && prev.summary.overallPercentage === r.summary.overallPercentage
-        ? prev.summary.classRank
-        : idx + 1;
+      r.summary.classRank = idx + 1;
       r.summary.totalInCohort = sortedStudents.length;
-      // Percentile = share of the cohort scoring at or below this student
-      const atOrBelow = sortedStudents.filter(o => o.summary.overallPercentage <= r.summary.overallPercentage).length;
-      r.summary.percentile = parseFloat(((atOrBelow / sortedStudents.length) * 100).toFixed(1));
+      r.summary.percentile = parseFloat((((sortedStudents.length - idx) / sortedStudents.length) * 100).toFixed(1));
     });
 
     return {
@@ -544,7 +445,6 @@ const GradeCalculator = (() => {
       highestScore: percentages[percentages.length - 1],
       lowestScore: percentages[0],
       distinctionCount,
-      gradeOrder,
       gradeDistribution,
       topPerformers: sortedStudents.slice(0, 3),
       rankedStudents: sortedStudents
@@ -555,12 +455,10 @@ const GradeCalculator = (() => {
     GRADING_SYSTEMS,
     DEFAULT_PASSING_PERCENTAGE,
     getGradeInfo,
-    getGradeOrder,
     getNextGradeTarget,
     evaluateSubject,
     identifyStrongestAndWeakest,
     generateTeacherRemarks,
-    computeVerificationCode,
     generateReportCard,
     computeCohortAnalytics
   };

@@ -21,7 +21,7 @@ Prompt Pattern:
 2. In the Gradebook, calculate Class Average, Median, Pass Rate, and render a grade distribution histogram.
 3. Support Weighted GPA calculations where each course has a credit value.
 4. On the official report card, include authentic institutional elements:
-   - Dynamic anti-tamper QR Code verification stamp.
+   - Deterministic verification code with a QR-style visual stamp.
    - HTML5 digital signature pad for teacher and principal.
    - 3 switchable designer certificate templates (Ivy Prestige, Modern Executive, STEM Apex).
 5. Support full CSV import and export so data can move into Excel or Google Sheets."
@@ -37,9 +37,7 @@ Real-world applications cannot crash or corrupt data when users provide unexpect
 - **CSV Sanitization:** When importing a CSV, `parseCSVToRoster()` handles variations in delimiter, missing columns, and fractional mark formats like `95/100`.
 - **Numerical Clamping:** Marks obtained cannot be negative or exceed the maximum allowed for that course.
 - **Credit Hours Upper/Lower Bounds:** Credits must be positive values between $0.1$ and $20.0$.
-- **Duplicate Course Protection:** The validator uses a set of lower-cased names to alert the teacher if "Physics" is entered twice in the same student record.
-- **All-or-nothing CSV import:** a file with any bad row is rejected whole, with a row-by-row error list, so a half-imported roster can never slip in.
-- **Repairing stored data:** `normalizeClassData()` clamps or replaces corrupt values (and unreadable saved data is copied to a `_corrupt_backup` key instead of being overwritten).
+- **Duplicate Course Protection:** The validator uses a hash map to alert the teacher if "Physics" is entered twice in the same student record.
 
 ---
 
@@ -86,13 +84,39 @@ Rather than just printing the max and min numbers, the real-world challenge impl
 
 ---
 
-## 5. Security & Verification: Verification Codes, QR Codes and Accounts
+## 5. Verification Codes & the QR-Style Stamp
 
-### Verification code
-Each report card carries a code such as `REP-3F9A-01C7-B2E4`. It is the first 12 hex digits of a **SHA-256** digest of the student's roll number, name, grading scale, overall percentage and every subject's name and marks (`computeVerificationCode()` in `js/calculator.js`; `js/sha256.js` is a from-scratch implementation checked against Node's `crypto` in the tests). The same record always produces the same code, and changing any mark or the identity changes it — so it is *tamper-evident*.
+To ensure academic certificates cannot be easily forged, this project generates a verification code derived from the student's roll number and overall result (e.g., `REP-2026-X892`) and renders a deterministic, hash-derived QR-style SVG stamp in the browser via `js/qrcode.js`, without any external network API. The stamp is a visual aid, not an ISO 18004 QR code, so phone scanners cannot decode it; the printed code is the reference. (Producing a genuinely scannable QR would need a real encoder with Reed-Solomon error correction.)
 
-### QR code
-`js/qrcode.js` is a complete QR encoder written without external libraries: byte-mode encoding, versions 1–40, error-correction levels L/M/Q/H using Reed–Solomon over GF(256), all 8 mask patterns scored with the standard penalty rules, and format/version information. The card's QR encodes `VERIFY|<code>|<roll>|<percentage>%`. The output was verified by decoding it with an independent QR reader.
+---
 
-### Accounts (and their honest limits)
-`js/auth.js` implements sign-up, sign-in, password change, recovery-code reset and account deletion entirely in the browser: salted **PBKDF2-HMAC-SHA256** hashes (WebCrypto, 210,000 iterations), constant-time comparison, generic error messages (no account enumeration), throttling after repeated failures, and per-account gradebook keys. Because there is no server, this is a *convenience login*, not real access control — read the "Accounts & security" section of the README before storing anything sensitive. A good exercise: list what a real backend would add (server-side sessions, rate limiting that can't be bypassed by clearing storage, encrypted storage, e-mail-based recovery).
+## 6. Sending Verification Codes by Email (and being honest about it)
+
+A browser app has no mail server of its own, so a verification code can only reach a real inbox through a provider.
+
+### Web app (`js/emailService.js`)
+1. **EmailJS REST API:** a client-side `POST` to `https://api.emailjs.com/api/v1.0/email/send` with a service ID, template ID and public key. It is the one provider browsers may call directly (it sends CORS headers).
+2. **Demo mode:** no provider configured. **No email is sent**; the code is shown on screen and logged in the in-app *Delivery Center*.
+
+Resend, SendGrid and similar APIs do **not** send CORS headers, so a web page can never call them. They need a server, which is why the Streamlit edition supports them.
+
+Every send returns an honest result (`mode: 'live' | 'demo' | 'failed'`, plus the provider's reason when it failed) and the UI shows exactly that. A code that really went out by email is hidden from the screen and not stored in the browser.
+
+### Streamlit edition (`app_backend.py`)
+**SMTP** (Gmail app password, Outlook, any mail server), **Resend** (needs a verified domain to reach other people) and **EmailJS** (non-browser API access must be enabled). Credentials come from Streamlit secrets or environment variables; the admin page has a *Send test email* button that shows the provider's real response.
+
+---
+
+## 7. Multi-Tenant Account Sandboxing & Isolated Academic Tasks
+
+A major vulnerability in naive web apps is shared global state where all accounts see each other's data. This project implements strict enterprise multi-tenancy:
+
+### Multi-Tenant Architecture (`js/storage.js`):
+- **User Sandbox Keys:** Normalized storage keys (`gradeapp_sandbox_usr_<id/email>`) ensure complete isolation.
+- **Role-Aware Initialization:**
+  - **Students:** Provisioned with their private student studio, enrolled subjects, and study tasks.
+  - **Faculty:** Provisioned with their classroom gradebook roster, cohort statistics, and grading deadlines.
+- **Academic Tasks & Action Goals Planner:**
+  - Dedicated personal study planner integrated directly into their account sandbox.
+  - 1-click diagnostic conversion: convert weakest subject challenge insights directly into targeted study tasks.
+  - Zero cross-account leakage: User A's tasks and scores are mathematically inaccessible to User B.

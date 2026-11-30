@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - run: npm ci
+      # Web app + CLI: no Python packages required
+      - run: npm test
+      # Real index.html in a DOM: sign-up -> verification code screen in demo / emailed / failed modes
+      - run: npm run test:ui
+      # Streamlit edition: backend, JS/Python parity and headless UI tests
+      - run: pip install -r requirements.txt
+      - run: npm run test:app

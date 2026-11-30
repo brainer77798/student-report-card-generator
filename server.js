@@ -22,8 +22,9 @@ const TYPES = {
   '.ico': 'image/x-icon',
   '.md': 'text/markdown; charset=utf-8'
 };
-// Never serve source/dev files that are not part of the web app
-const BLOCKED = /^\/(server\.js|package\.json|scripts\/|test_|grade_generator\.py|__pycache__|\.)/;
+// Allowlist: only the web app itself is served. Everything else in the repository (the Streamlit
+// backend, .streamlit/secrets.toml, SQLite files, tests, package files, dotfiles, ...) is never exposed.
+const ALLOWED = /^\/(index\.html|(css|js)\/[A-Za-z0-9._-]+)$/;
 
 const server = http.createServer((req, res) => {
   let pathname;
@@ -36,7 +37,7 @@ const server = http.createServer((req, res) => {
   if (pathname === '/') pathname = '/index.html';
 
   const filePath = path.normalize(path.join(ROOT, pathname));
-  if (!filePath.startsWith(ROOT + path.sep) || BLOCKED.test(pathname)) {
+  if (!filePath.startsWith(ROOT + path.sep) || !ALLOWED.test(pathname)) {
     res.writeHead(404);
     return res.end('Not found');
   }
