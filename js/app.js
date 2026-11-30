@@ -15,8 +15,8 @@
 
 document.addEventListener('DOMContentLoaded', () => {
   // 1. Application State & User Sandboxing
-  // Nobody signed in => a guest workspace (never silently the demo teacher)
-  const initialUser = AuthManager.getCurrentUser();
+  // Nobody is signed in until the cloud session check says so: an empty placeholder, nothing is stored
+  const initialUser = null;
   const initialSandbox = StorageManager.loadUserDataForAccount(initialUser);
 
   const state = {
@@ -24,6 +24,7 @@ document.addEventListener('DOMContentLoaded', () => {
     tasks: initialSandbox.tasks || [],
     activeStudentIndex: 0,
     draftStudent: null, // a new student being typed in the Studio; joins the class only once it has content
+    workspaceReady: false, // true only after the account's workspace has loaded: nothing is saved before that
     activeTab: 'studio-panel',
     taskFilter: 'all',
     taskSearch: '',
@@ -112,9 +113,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const otpCodeHint = document.getElementById('otp-code-hint');
   const otpInstructionText = document.getElementById('otp-instruction-text');
   const otpHintLabel = document.getElementById('otp-hint-label');
-  const otpDemoHintBox = document.getElementById('otp-demo-hint-box');
   const btnResendOtp = document.getElementById('btn-resend-otp');
-  const btnOtpGatewaySettings = document.getElementById('btn-otp-gateway-settings');
   const signupPwFill = document.getElementById('signup-pw-fill');
   const signupPwLabel = document.getElementById('signup-pw-label');
   const signupPasswordInput = document.getElementById('signup-password');
@@ -123,21 +122,14 @@ document.addEventListener('DOMContentLoaded', () => {
   const otpBoxes = document.querySelectorAll('.otp-box');
   const btnOtpChangeEmail = document.getElementById('btn-otp-change-email');
   const cloudConfigBanner = document.getElementById('cloud-config-banner');
-  const upgradeForm = document.getElementById('upgrade-form');
   const changePasswordForm = document.getElementById('change-password-form');
   const deleteAccountForm = document.getElementById('delete-account-form');
   const resetNewPasswordInput = document.getElementById('reset-new-password');
   const resetPwFill = document.getElementById('reset-pw-fill');
   const resetPwLabel = document.getElementById('reset-pw-label');
-  const menuUpgradeCloud = document.getElementById('menu-upgrade-cloud');
   const menuDeleteAccount = document.getElementById('menu-delete-account');
   const MODE_CLOUD = Account.CLOUD;
-  const MODE_LOCAL = Account.LOCAL;
 
-  // Demo Login Chips
-  const demoLoginFaculty = document.getElementById('demo-login-faculty');
-  const demoLoginStudent = document.getElementById('demo-login-student');
-  const demoLoginAdmin = document.getElementById('demo-login-admin');
 
   // DOM Elements - Student Studio Inputs
   const studentNameInput = document.getElementById('student-name');
@@ -237,7 +229,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const settingsModal = document.getElementById('settings-modal');
   const closeSettingsModalBtn = document.getElementById('close-settings-modal-btn');
   const saveSettingsBtn = document.getElementById('save-settings-btn');
-  const resetDemoClassBtn = document.getElementById('reset-demo-class-btn');
   const sigModal = document.getElementById('signature-modal');
   const closeSigModalBtn = document.getElementById('close-sig-modal-btn');
   const clearSigPadBtn = document.getElementById('clear-sig-pad-btn');
@@ -278,7 +269,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Initialize Auth State & UI
   // Cloud accounts (Supabase). init() is synchronous; restoring a saved session is not, so the sign-in dialog
-  // waits for that check. Visitors who are not signed in start at the dialog; closing it browses as a guest.
+  // waits for that check. Nobody can use the workspace without signing in.
   const cloudStatus = CloudAuth.init();
   if (cloudConfigBanner && !cloudStatus.configured) {
     cloudConfigBanner.textContent = `⚠️ ${cloudStatus.error}`;
@@ -304,7 +295,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (state.currentUser) {
       updateUserProfileDisplay();
     } else {
-      showGuestProfile();
+      showSignedOutProfile();
     }
     renderTasksPanel();
 
@@ -327,7 +318,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Password strength meter
     signupPasswordInput?.addEventListener('input', (e) => {
-      const evaluation = AuthManager.evaluatePasswordStrength(e.target.value);
+      const evaluation = CloudAuth.evaluatePasswordStrength(e.target.value);
       if (signupPwFill && signupPwLabel) {
         signupPwFill.style.width = `${evaluation.percentage}%`;
         signupPwFill.style.backgroundColor = evaluation.color;
@@ -421,9 +412,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (otpInstructionText) {
         otpInstructionText.textContent = `${message || ''} Enter the ${otpBoxes.length}-digit code sent to ${email}.`.trim();
       }
-      if (otpDemoHintBox) otpDemoHintBox.style.display = 'none';
       if (otpCodeHint) otpCodeHint.textContent = '------';
-      if (btnOtpGatewaySettings) btnOtpGatewaySettings.style.display = 'none';
       if (btnOtpChangeEmail) btnOtpChangeEmail.style.display = '';
       startResendCooldown(CloudAuth.RESEND_COOLDOWN_SECONDS);
     }
@@ -437,22 +426,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (resetNewPasswordInput) setTimeout(() => resetNewPasswordInput.focus(), 100);
     }
 
-    // Demo Account Instant Sign-Ins (demo accounts are local accounts, so they always work offline)
-    async function demoSignIn(email) {
-      const res = await Account.signIn(email, 'Password123!', true);
-      if (!res.success) {
-        showAuthAlert(res.error || 'The demo sign-in did not work. Its password may have been changed; use "Forgot Password".', 'danger');
-        return;
-      }
-      state.otp = null;
-      handleSignInSuccess(res.user);
-    }
-
-    demoLoginFaculty?.addEventListener('click', () => demoSignIn('teacher@apex.edu'));
-    demoLoginStudent?.addEventListener('click', () => demoSignIn('student@apex.edu'));
-    demoLoginAdmin?.addEventListener('click', () => demoSignIn('admin@apex.edu'));
-
-    // Sign In: the account type is decided from the e-mail address (local or cloud)
+    // Sign In (cloud accounts) (local or cloud)
     signinForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const email = document.getElementById('signin-email').value;
@@ -466,11 +440,6 @@ document.addEventListener('DOMContentLoaded', () => {
         done();
       }
       if (!res.success) {
-        if (res.requiresVerification) {
-          state.otp = { kind: 'verify-legacy', mode: MODE_LOCAL, email: res.email };
-          showOtpScreen(res.email, res.otpCode, 'Email Verification', res.delivery);
-          return;
-        }
         if (res.needsCode) {
           state.otp = { kind: 'signup', mode: MODE_CLOUD, email: res.email };
           showCloudOtpScreen(res.email, 'Your email address is not verified yet.');
@@ -534,11 +503,7 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
       state.otp = { kind: 'reset', mode: res.mode, email: res.email, verified: false, code: '' };
-      if (res.mode === MODE_LOCAL) {
-        showOtpScreen(res.email, res.otpCode, 'Password Reset', res.delivery);
-      } else {
-        showCloudOtpScreen(res.email, res.message);
-      }
+      showCloudOtpScreen(res.email, res.message);
     });
 
     // Step 2: check the code (sign-up, upgrade, legacy verification or password recovery)
@@ -567,20 +532,6 @@ document.addEventListener('DOMContentLoaded', () => {
           handleSignInSuccess(res.user);
           return;
         }
-        if (flow.kind === 'verify-legacy') {
-          const verifyRes = AuthManager.confirmEmailVerification(flow.email, entered);
-          if (!verifyRes.success) {
-            showAuthAlert(verifyRes.error, 'danger');
-            return;
-          }
-          state.otp = null;
-          showToast('✓ Email successfully verified! Please sign in.');
-          switchAuthSubpanel('auth-sub-signin');
-          const signinEmailField = document.getElementById('signin-email');
-          if (signinEmailField) signinEmailField.value = flow.email;
-          document.getElementById('signin-password')?.focus();
-          return;
-        }
         if (flow.kind === 'reset') {
           const check = await Account.verifyResetCode({ mode: flow.mode, email: flow.email, code: entered });
           if (!check.success) {
@@ -588,7 +539,6 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
           }
           flow.verified = true;
-          if (flow.mode === MODE_LOCAL) flow.code = entered; // a local reset checks the code again at the last step
           showResetStage();
         }
       } finally {
@@ -602,28 +552,16 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!flow) return;
       btnResendOtp.disabled = true;
       btnResendOtp.textContent = 'Sending...';
-      let res;
-      if (flow.mode === MODE_CLOUD && (flow.kind === 'signup' || flow.kind === 'upgrade')) {
-        res = await Account.resendSignupCode(flow.email);
-      } else if (flow.mode === MODE_CLOUD) {
-        res = await Account.requestReset(flow.email);
-      } else if (flow.kind === 'reset') {
-        res = await AuthManager.resendCode(flow.email, 'password_reset');
-      } else {
-        res = await AuthManager.resendCode(flow.email, 'email_verification');
-      }
+      const res = flow.kind === 'signup' || flow.kind === 'upgrade'
+        ? await Account.resendSignupCode(flow.email)
+        : await Account.requestReset(flow.email);
       if (!res.success) {
         showAuthAlert(res.error, 'danger');
         startResendCooldown(res.retryAfter || 5);
         return;
       }
-      if (flow.mode === MODE_CLOUD) {
-        showCloudOtpScreen(flow.email, res.message);
-        showAuthAlert('A new code was sent. The previous code no longer works.', 'success');
-      } else {
-        showOtpScreen(res.email, res.otpCode, flow.kind === 'reset' ? 'Password Reset' : 'Email Verification', res.delivery);
-        showAuthAlert('A new code was issued. The previous code no longer works.', 'success');
-      }
+      showCloudOtpScreen(flow.email, res.message);
+      showAuthAlert('A new code was sent. The previous code no longer works.', 'success');
     });
 
     btnOtpChangeEmail?.addEventListener('click', () => {
@@ -638,11 +576,10 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     });
 
-    btnOtpGatewaySettings?.addEventListener('click', () => openGatewaySettings());
 
     // Password recovery, step 3: only reachable after a verified code in this tab
     resetNewPasswordInput?.addEventListener('input', (e) => {
-      const evaluation = AuthManager.evaluatePasswordStrength(e.target.value);
+      const evaluation = CloudAuth.evaluatePasswordStrength(e.target.value);
       if (resetPwFill && resetPwLabel) {
         resetPwFill.style.width = `${evaluation.percentage}%`;
         resetPwFill.style.backgroundColor = evaluation.color;
@@ -694,46 +631,6 @@ document.addEventListener('DOMContentLoaded', () => {
         state.otp = null;
         CloudAuth.cancelPasswordReset();
       });
-    });
-
-    // Upgrade a local account (password is checked once, never stored)
-    menuUpgradeCloud?.addEventListener('click', () => {
-      userDropdownMenu?.classList.remove('active');
-      if (!state.currentUser || state.currentUser.provider === 'supabase') return;
-      document.getElementById('upgrade-email').value = state.currentUser.email;
-      document.getElementById('upgrade-password').value = '';
-      openAuthModal('auth-sub-upgrade');
-    });
-
-    upgradeForm?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const email = document.getElementById('upgrade-email').value;
-      const passwordField = document.getElementById('upgrade-password');
-      const pw = passwordField.value;
-      passwordField.value = '';
-      const done = busy(document.getElementById('upgrade-submit-btn'), 'Checking your account...');
-      let res;
-      try {
-        res = await Account.upgradeLocal({ email, password: pw });
-      } finally {
-        done();
-      }
-      if (!res.success) {
-        if (res.requiresVerification) {
-          state.otp = { kind: 'verify-legacy', mode: MODE_LOCAL, email: res.email };
-          showOtpScreen(res.email, res.otpCode, 'Email Verification', res.delivery);
-          return;
-        }
-        showAuthAlert(res.error, 'danger');
-        return;
-      }
-      if (res.upgraded) {
-        showToast(`☁️ ${res.message}`);
-        handleSignInSuccess(res.user);
-        return;
-      }
-      state.otp = { kind: 'upgrade', mode: MODE_CLOUD, email: res.email };
-      showCloudOtpScreen(res.email, res.message);
     });
 
     // Change password (cloud accounts): current password is checked again before the change
@@ -844,16 +741,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Ends the current session: the workspace falls back to the guest sandbox and the sign-in dialog opens.
     // The user is cleared first so the sign-out event from the cloud client does not run this twice.
-    function signOutNow(message) {
-      flushAutoSave(); // keep the last edits of the account that is signing out
+    async function signOutNow(message) {
+      await flushAutoSave(); // keep the last edits of the account that is signing out
+      await CloudAuth.whenSaved();
       state.currentUser = null;
+      state.workspaceReady = false;
       state.tasks = [];
       state.otp = null;
       state.draftStudent = null;
-      const guestSandbox = StorageManager.loadUserDataForAccount(null);
-      state.classData = guestSandbox.classData;
+      state.classData = StorageManager.loadUserDataForAccount(null).classData;
       state.activeStudentIndex = 0;
-      showGuestProfile();
+      showSignedOutProfile();
 
       syncStudentDropdown();
       loadStudentIntoStudio(getCurrentStudent());
@@ -867,6 +765,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     closeAuthModalBtn?.addEventListener('click', () => {
+      if (!state.currentUser) return; // signing in is required
       authModal?.classList.remove('active');
     });
   }
@@ -875,8 +774,6 @@ document.addEventListener('DOMContentLoaded', () => {
   function updateAccountMenu() {
     const user = state.currentUser;
     const isCloud = !!user && user.provider === 'supabase';
-    const canUpgrade = !!user && !isCloud && Account.isUpgradable(user.email);
-    if (menuUpgradeCloud) menuUpgradeCloud.style.display = canUpgrade ? '' : 'none';
     if (menuDeleteAccount) menuDeleteAccount.style.display = isCloud ? '' : 'none';
   }
 
@@ -902,18 +799,18 @@ document.addEventListener('DOMContentLoaded', () => {
     }).catch(showSignIn);
   }
 
-  function showGuestProfile() {
+  function showSignedOutProfile() {
     updateAccountMenu();
-    if (userAvatar) userAvatar.textContent = 'G';
-    if (userNameDisp) userNameDisp.textContent = 'Guest';
+    if (userAvatar) userAvatar.textContent = '?';
+    if (userNameDisp) userNameDisp.textContent = 'Not signed in';
     if (userRoleBadge) {
       userRoleBadge.textContent = 'GUEST';
       userRoleBadge.className = 'user-role-badge role-student';
     }
-    if (ddUserName) ddUserName.textContent = 'Guest (not signed in)';
-    if (ddUserEmail) ddUserEmail.textContent = 'Sign in to keep your work in a private account';
+    if (ddUserName) ddUserName.textContent = 'Not signed in';
+    if (ddUserEmail) ddUserEmail.textContent = 'Sign in to open your private workspace';
     if (ddUserRole) {
-      ddUserRole.textContent = 'Guest';
+      ddUserRole.textContent = 'Signed out';
       ddUserRole.className = 'user-role-badge role-student';
     }
   }
@@ -958,13 +855,23 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function handleSignInSuccess(user) {
-    flushAutoSave(); // save pending edits to whoever was active before switching workspace
+  // Opens an account's workspace. The workspace is loaded from the account's row first; if that fails the
+  // account stays signed out here, so a blank screen can never overwrite saved work.
+  async function handleSignInSuccess(user) {
+    await flushAutoSave(); // save pending edits to whoever was active before switching workspace
+    state.workspaceReady = false;
+    let workspace;
+    try {
+      workspace = await CloudAuth.loadWorkspace();
+    } catch (err) {
+      showAuthAlert(err.message, 'danger');
+      return false;
+    }
     state.currentUser = user;
     state.draftStudent = null;
-    const sandbox = StorageManager.loadUserDataForAccount(user);
-    state.classData = sandbox.classData;
-    state.tasks = sandbox.tasks || [];
+    state.classData = workspace ? workspace.classData : StorageManager.createInitialSandboxForUser(user).classData;
+    state.tasks = workspace && Array.isArray(workspace.tasks) ? workspace.tasks : [];
+    state.workspaceReady = true;
     state.activeStudentIndex = 0;
 
     updateUserProfileDisplay();
@@ -976,7 +883,7 @@ document.addEventListener('DOMContentLoaded', () => {
     updateLiveDashboard();
     renderTasksPanel();
 
-    showToast(`✓ Welcome, ${user.name}! Loaded your personal sandboxed workspace.`);
+    showToast(`✓ Welcome, ${user.name || user.email}! Your workspace is loaded.`);
 
     if (user.role === 'student') {
       switchTab('studio-panel');
@@ -986,6 +893,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function openAuthModal(initialSubpanel = 'auth-sub-signin') {
+    if (closeAuthModalBtn) closeAuthModalBtn.style.display = state.currentUser ? '' : 'none';
     switchAuthSubpanel(initialSubpanel);
     authModal?.classList.add('active');
   }
@@ -1019,36 +927,6 @@ document.addEventListener('DOMContentLoaded', () => {
     };
     tick();
     resendTimer = setInterval(tick, 1000);
-  }
-
-  /**
-   * Tells the user exactly what happened: really e-mailed (code hidden), e-mail failed (reason + code shown so
-   * nobody is locked out), or demo mode (nothing was e-mailed, code shown).
-   */
-  function showOtpScreen(email, otpCode, purposeTitle, delivery) {
-    switchAuthSubpanel('auth-sub-otp');
-    let message;
-    let showCode = true;
-    let hintLabel = 'Simulated Security Code: ';
-    if (delivery && delivery.delivered) {
-      message = `We emailed a 6-digit ${purposeTitle} code to ${email}. Check your inbox and spam folder; it expires in 10 minutes.`;
-      showCode = false;
-    } else if (delivery && delivery.mode === 'throttled') {
-      message = `A code was sent to ${email} a moment ago. Check your inbox and spam folder; you can request a new one when the button below unlocks.`;
-      showCode = false;
-    } else if (delivery && delivery.mode === 'failed') {
-      message = `We could NOT email a code to ${email}. ${delivery.error || ''}`.trim();
-      hintLabel = 'Email failed, so your code is shown here: ';
-    } else {
-      message = `Demo mode: no email provider is configured, so NO email was sent to ${email}. Your ${purposeTitle} code is shown below. Connect EmailJS under Email settings to receive real emails.`;
-    }
-    if (otpInstructionText) otpInstructionText.textContent = message;
-    if (otpDemoHintBox) otpDemoHintBox.style.display = showCode ? 'block' : 'none';
-    if (otpHintLabel) otpHintLabel.textContent = hintLabel;
-    if (otpCodeHint) otpCodeHint.textContent = showCode ? otpCode : '------';
-    if (btnOtpGatewaySettings) btnOtpGatewaySettings.style.display = delivery && delivery.delivered ? 'none' : '';
-    if (btnOtpChangeEmail) btnOtpChangeEmail.style.display = 'none';
-    startResendCooldown(30);
   }
 
   function showAuthAlert(msg, type = 'danger') {
@@ -2222,287 +2100,7 @@ document.addEventListener('DOMContentLoaded', () => {
     showToast('✓ Academic settings saved!');
   });
 
-  resetDemoClassBtn?.addEventListener('click', () => {
-    if (confirm('Reset entire classroom to default sample dataset? Any unsaved edits will be lost.')) {
-      state.classData = StorageManager.resetToDefault();
-      state.activeStudentIndex = 0;
-      settingsModal?.classList.remove('active');
-      syncStudentDropdown();
-      loadStudentIntoStudio(getCurrentStudent());
-      renderRosterTable();
-      updateLiveDashboard();
-      showToast('✓ Class reset to default sample dataset.');
-    }
-  });
 
-  // =========================================================================
-  // OFFICIAL THIRD-PARTY EMAIL SERVICE & LIVE DELIVERY INBOX
-  // =========================================================================
-  const openInboxBtn = document.getElementById('open-inbox-btn');
-  const inboxBadgeCount = document.getElementById('inbox-badge-count');
-  const inboxModal = document.getElementById('inbox-modal');
-  const closeInboxModalBtn = document.getElementById('close-inbox-modal-btn');
-  const closeInboxModalFooterBtn = document.getElementById('close-inbox-modal-footer-btn');
-  const clearInboxBtn = document.getElementById('clear-inbox-btn');
-  const inboxEmailList = document.getElementById('inbox-email-list');
-  const inboxEmailViewer = document.getElementById('inbox-email-viewer');
-  const btnConfigGatewayInline = document.getElementById('btn-config-gateway-inline');
-  const btnOpenGatewaySettingsFromInbox = document.getElementById('btn-open-gateway-settings-from-inbox');
-  const emailGatewayModal = document.getElementById('email-gateway-modal');
-  const closeGatewayModalBtn = document.getElementById('close-gateway-modal-btn');
-  const btnCancelGatewaySettings = document.getElementById('btn-cancel-gateway-settings');
-  const btnSaveGatewaySettings = document.getElementById('btn-save-gateway-settings');
-  const btnTestEmailDispatch = document.getElementById('btn-test-email-dispatch');
-  const cfgEmailProvider = document.getElementById('cfg-email-provider');
-  const cfgGroupEmailjs = document.getElementById('cfg-group-emailjs');
-  const cfgEmailjsService = document.getElementById('cfg-emailjs-service');
-  const cfgEmailjsTemplate = document.getElementById('cfg-emailjs-template');
-  const cfgEmailjsPublickey = document.getElementById('cfg-emailjs-publickey');
-  const forgotGatewayBadge = document.getElementById('forgot-gateway-badge');
-
-  function updateGatewayBadgeDisplay() {
-    if (!forgotGatewayBadge || typeof EmailService === 'undefined') return;
-    const cfg = EmailService.getConfig();
-    const names = {
-      managed: 'Demo mode (no email is sent)',
-      emailjs: EmailService.isLiveConfigured(cfg) ? 'EmailJS (real email)' : 'EmailJS (incomplete setup)'
-    };
-    forgotGatewayBadge.textContent = names[cfg.provider] || 'Demo mode (no email is sent)';
-  }
-
-  function updateInboxBadge() {
-    if (!inboxBadgeCount || typeof EmailService === 'undefined') return;
-    const inbox = EmailService.getInbox();
-    if (inbox.length > 0) {
-      inboxBadgeCount.style.display = 'flex';
-      inboxBadgeCount.textContent = inbox.length;
-    } else {
-      inboxBadgeCount.style.display = 'none';
-    }
-  }
-
-  function renderInboxList(selectedId = null) {
-    if (!inboxEmailList || typeof EmailService === 'undefined') return;
-    const inbox = EmailService.getInbox();
-    inboxEmailList.innerHTML = '';
-
-    if (inbox.length === 0) {
-      inboxEmailList.innerHTML = '<div style="padding: 1.5rem; text-align: center; color: var(--text-muted); font-size: 0.8rem;">No emails dispatched yet.</div>';
-      inboxEmailViewer.innerHTML = `
-        <div style="padding: 2rem; text-align: center; color: var(--text-muted); margin: auto;">
-          <div style="font-size: 2.2rem; margin-bottom: 0.5rem;">📬</div>
-          <p style="font-size: 0.85rem;">Select an email on the left or send a password reset code to view delivery.</p>
-        </div>
-      `;
-      return;
-    }
-
-    const activeId = selectedId || inbox[0].id;
-
-    inbox.forEach(msg => {
-      const row = document.createElement('div');
-      row.className = `inbox-item-row ${msg.id === activeId ? 'active' : ''}`;
-      row.dataset.id = msg.id;
-
-      const providerBadgeClass = msg.provider.toLowerCase().includes('emailjs') ? 'badge-emailjs' : msg.provider.toLowerCase().includes('resend') ? 'badge-resend' : 'badge-managed';
-      const timeStr = new Date(msg.dispatchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
-      row.innerHTML = `
-        <div class="inbox-item-meta">
-          <span style="font-weight: 700; color: var(--primary-600);">${escapeHtml(msg.to)}</span>
-          <span>${timeStr}</span>
-        </div>
-        <div class="inbox-item-subject">${escapeHtml(msg.subject)}</div>
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 0.2rem;">
-          <span class="inbox-item-badge ${providerBadgeClass}">${escapeHtml(msg.provider)} · ${msg.status === 'delivered' ? '✓ emailed' : msg.status === 'failed' ? '✗ failed' : 'demo, not sent'}</span>
-          <span style="font-size: 0.7rem; font-family: var(--font-mono); font-weight: 800; color: var(--text-main);">${msg.code ? 'OTP: ' + escapeHtml(msg.code) : 'sent by email'}</span>
-        </div>
-      `;
-
-      row.addEventListener('click', () => {
-        document.querySelectorAll('.inbox-item-row').forEach(r => r.classList.remove('active'));
-        row.classList.add('active');
-        renderEmailDetail(msg);
-      });
-
-      inboxEmailList.appendChild(row);
-    });
-
-    const activeMsg = inbox.find(m => m.id === activeId) || inbox[0];
-    if (activeMsg) renderEmailDetail(activeMsg);
-  }
-
-  function renderEmailDetail(msg) {
-    if (!inboxEmailViewer) return;
-    const timeStr = new Date(msg.dispatchedAt).toLocaleString();
-
-    inboxEmailViewer.innerHTML = `
-      <div style="padding: 1rem 1.25rem; border-bottom: 1px solid var(--border-color); background: #f8fafc;">
-        <div style="display: flex; justify-content: space-between; align-items: start; gap: 0.5rem; margin-bottom: 0.4rem;">
-          <h4 style="font-size: 0.95rem; font-weight: 800; color: #0f172a; margin: 0;">${escapeHtml(msg.subject)}</h4>
-          <span class="inbox-item-badge badge-managed">${escapeHtml(msg.provider)}</span>
-        </div>
-        <div style="font-size: 0.775rem; color: #64748b; line-height: 1.5;">
-          <div><strong>To:</strong> ${escapeHtml(msg.toName)} &lt;${escapeHtml(msg.to)}&gt;</div>
-          <div><strong>From:</strong> ${escapeHtml(msg.from)}</div>
-          <div><strong>Dispatched:</strong> ${timeStr}</div>
-        </div>
-        <div style="display: flex; gap: 0.5rem; margin-top: 0.65rem;">
-          ${msg.code ? `<button type="button" class="copy-otp-chip" id="btn-copy-email-code" data-code="${escapeHtml(msg.code)}">
-            📋 Copy Code: <strong>${escapeHtml(msg.code)}</strong>
-          </button>
-          <button type="button" class="btn btn-primary btn-sm" id="btn-autofill-otp" data-code="${escapeHtml(msg.code)}">
-            👉 Fill Code into Verification Form
-          </button>` : `<span style="font-size: 0.75rem; color: var(--text-muted);">${msg.status === 'delivered' ? 'This code was sent by real email and is not stored here. Read it in the recipient inbox.' : 'No code stored.'}</span>`}
-        </div>
-      </div>
-      <div style="flex: 1; overflow-y: auto; padding: 1rem; background: #ffffff;">
-        <div style="border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
-          ${msg.html}
-        </div>
-      </div>
-    `;
-
-    document.getElementById('btn-copy-email-code')?.addEventListener('click', (e) => {
-      const code = e.currentTarget.dataset.code;
-      navigator.clipboard.writeText(code).then(() => showToast(`✓ Copied verification code: ${code}`));
-    });
-
-    document.getElementById('btn-autofill-otp')?.addEventListener('click', (e) => {
-      const code = e.currentTarget.dataset.code;
-      if (code && code.length === 6) {
-        otpBoxes.forEach((b, idx) => b.value = code[idx] || '');
-        inboxModal?.classList.remove('active');
-        showToast(`✓ Auto-filled security code ${code} into form!`);
-      }
-    });
-  }
-
-  // Open & Close Inbox Modal
-  openInboxBtn?.addEventListener('click', () => {
-    renderInboxList();
-    inboxModal?.classList.add('active');
-  });
-
-  closeInboxModalBtn?.addEventListener('click', () => inboxModal?.classList.remove('active'));
-  closeInboxModalFooterBtn?.addEventListener('click', () => inboxModal?.classList.remove('active'));
-
-  clearInboxBtn?.addEventListener('click', () => {
-    if (confirm('Clear all dispatched email records from the live delivery center?')) {
-      localStorage.removeItem('gradeapp_sent_emails_v2');
-      updateInboxBadge();
-      renderInboxList();
-      showToast('Inbox delivery history cleared.');
-    }
-  });
-
-  // Open Gateway Settings Modal
-  function openGatewaySettings() {
-    if (typeof EmailService === 'undefined') return;
-    const cfg = EmailService.getConfig();
-
-    if (cfgEmailProvider) cfgEmailProvider.value = cfg.provider;
-    if (cfgEmailjsService) cfgEmailjsService.value = cfg.emailjs?.serviceId || '';
-    if (cfgEmailjsTemplate) cfgEmailjsTemplate.value = cfg.emailjs?.templateId || '';
-    if (cfgEmailjsPublickey) cfgEmailjsPublickey.value = cfg.emailjs?.publicKey || '';
-
-    toggleGatewayFields(cfg.provider);
-    emailGatewayModal?.classList.add('active');
-  }
-
-  function toggleGatewayFields(provider) {
-    if (cfgGroupEmailjs) cfgGroupEmailjs.style.display = provider === 'emailjs' ? 'block' : 'none';
-  }
-
-  cfgEmailProvider?.addEventListener('change', (e) => toggleGatewayFields(e.target.value));
-  btnConfigGatewayInline?.addEventListener('click', openGatewaySettings);
-  btnOpenGatewaySettingsFromInbox?.addEventListener('click', () => {
-    inboxModal?.classList.remove('active');
-    openGatewaySettings();
-  });
-  closeGatewayModalBtn?.addEventListener('click', () => emailGatewayModal?.classList.remove('active'));
-  btnCancelGatewaySettings?.addEventListener('click', () => emailGatewayModal?.classList.remove('active'));
-
-  function collectGatewayConfig() {
-    return {
-      provider: cfgEmailProvider?.value === 'emailjs' ? 'emailjs' : 'managed',
-      emailjs: {
-        serviceId: cfgEmailjsService?.value.trim() || '',
-        templateId: cfgEmailjsTemplate?.value.trim() || '',
-        publicKey: cfgEmailjsPublickey?.value.trim() || ''
-      }
-    };
-  }
-
-  btnSaveGatewaySettings?.addEventListener('click', () => {
-    if (typeof EmailService === 'undefined') return;
-    const newConfig = collectGatewayConfig();
-    EmailService.saveConfig(newConfig);
-    updateGatewayBadgeDisplay();
-    emailGatewayModal?.classList.remove('active');
-    if (newConfig.provider === 'emailjs' && !EmailService.isLiveConfigured(newConfig)) {
-      showToast('⚠️ Saved, but EmailJS needs all three values (Service ID, Template ID, Public Key) before it can send.', 6000);
-    } else if (newConfig.provider === 'emailjs') {
-      showToast('✓ EmailJS saved. Use "Send a test email" to confirm real delivery.', 4500);
-    } else {
-      showToast('✓ Saved: demo mode (no email is sent).');
-    }
-  });
-
-  btnTestEmailDispatch?.addEventListener('click', async () => {
-    if (typeof EmailService === 'undefined') return;
-    const resultBox = document.getElementById('gateway-test-result');
-    const showResult = (ok, text) => {
-      if (!resultBox) return;
-      resultBox.style.display = 'block';
-      resultBox.className = ok ? 'alert-success' : 'alert-danger';
-      resultBox.textContent = text;
-    };
-
-    const looksReal = state.currentUser && !/@apex\.edu$/i.test(state.currentUser.email);
-    const to = (prompt('Send the test email to which address?', looksReal ? state.currentUser.email : '') || '').trim();
-    if (!to) return;
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
-      showResult(false, `"${to}" is not a valid email address.`);
-      return;
-    }
-
-    // Test with what is currently typed in the form, even if it has not been saved yet
-    const formConfig = collectGatewayConfig();
-    EmailService.saveConfig(formConfig);
-    updateGatewayBadgeDisplay();
-
-    btnTestEmailDispatch.textContent = 'Sending...';
-    btnTestEmailDispatch.disabled = true;
-    const testCode = Math.floor(100000 + Math.random() * 900000).toString();
-    const res = await EmailService.sendVerificationEmail({
-      purpose: 'test',
-      recipientEmail: to,
-      recipientName: 'Test Recipient',
-      verificationCode: testCode,
-      expiryMinutes: 10
-    });
-    btnTestEmailDispatch.textContent = '🧪 Send a test email';
-    btnTestEmailDispatch.disabled = false;
-
-    if (res.delivered) {
-      showResult(true, `✓ EmailJS accepted the message for ${to}. Check that inbox (and the spam folder). If nothing arrives within a minute, check the connected email service in EmailJS.`);
-    } else if (res.mode === 'failed') {
-      showResult(false, `✗ NOT sent: ${res.error}`);
-    } else {
-      showResult(false, 'ℹ️ Demo mode is selected, so nothing was sent. Choose "EmailJS" and fill in the three values to send real email.');
-      renderInboxList(res.messageId);
-    }
-  });
-
-  // Listen to custom email dispatched event
-  window.addEventListener('gradeapp:email-dispatched', (e) => {
-    updateInboxBadge();
-  });
-
-  // Initial update
-  updateGatewayBadgeDisplay();
-  updateInboxBadge();
 
   // =========================================================================
   // ACADEMIC STUDY TASKS & SANDBOXED ACTION PLANNER CONTROLLER
@@ -2533,7 +2131,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (state.currentUser) {
         tasksUserOwnerName.textContent = `${state.currentUser.name} (${state.currentUser.roleLabel || state.currentUser.role})`;
       } else {
-        tasksUserOwnerName.textContent = 'Guest Workspace';
+        tasksUserOwnerName.textContent = 'Not signed in';
       }
     }
 
@@ -2774,29 +2372,41 @@ document.addEventListener('DOMContentLoaded', () => {
     if (open) open.querySelector('.modal-header button')?.click();
   });
 
+  // The status line always says what really happened: saving, saved to the account, or why it was not saved
+  function setSaveStatus(kind, message = '') {
+    if (!saveStatusIndicator) return;
+    const text = {
+      saving: 'Saving to your account…',
+      saved: '✓ Saved to your account',
+      failed: `⚠ Not saved: ${message || 'please try again'}`
+    }[kind];
+    saveStatusIndicator.textContent = text;
+    saveStatusIndicator.style.opacity = kind === 'saving' ? '0.6' : '1';
+  }
+
+  // Saves the signed-in account's workspace to its row in Supabase. Nothing is saved before the workspace has loaded.
   function performAutoSave() {
+    if (!state.currentUser || !state.workspaceReady) return Promise.resolve();
     const adopted = adoptDraftStudent();
-    const payload = { classData: state.classData, tasks: state.tasks, preferences: { theme: state.theme } };
-    const saved = state.currentUser
-      ? StorageManager.saveUserDataForAccount(state.currentUser, payload)
-      : StorageManager.saveActiveClass(state.classData);
     if (adopted) {
       syncStudentDropdown();
       renderRosterTable();
       updateLiveDashboard();
     }
-    if (saveStatusIndicator) {
-      saveStatusIndicator.textContent = saved ? '✓ Auto-Saved' : '⚠ Not saved: browser storage is full or disabled';
-      saveStatusIndicator.style.opacity = '1';
-    }
+    const payload = { classData: state.classData, tasks: state.tasks, preferences: { theme: state.theme } };
+    setSaveStatus('saving');
+    return CloudAuth.saveWorkspace(payload)
+      .then(() => setSaveStatus('saved'))
+      .catch((err) => setSaveStatus('failed', err && err.message));
   }
 
   function flushAutoSave() {
     if (autoSaveTimeout) {
       clearTimeout(autoSaveTimeout);
       autoSaveTimeout = null;
-      performAutoSave();
+      return performAutoSave();
     }
+    return Promise.resolve();
   }
   window.addEventListener('pagehide', flushAutoSave);
 

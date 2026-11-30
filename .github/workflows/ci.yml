@@ -24,7 +24,7 @@ jobs:
       - run: npm ci
       # Web app + CLI: no Python packages required
       - run: npm test
-      # Real index.html in a DOM: sign-up -> verification code screen in demo / emailed / failed modes
+      # Real index.html in a DOM: sign-in required, sign-up -> verification code screen, workspace save
       - run: npm run test:ui
       # Streamlit edition: backend, JS/Python parity and headless UI tests
       - run: pip install -r requirements.txt

@@ -51,103 +51,22 @@ const StorageManager = (() => {
     }
   };
 
-  // Default initial class demo data (used for Faculty / Teacher demo)
+  // Neutral defaults for a class (no sample students, marks or tasks: the product never ships demo data)
   const DEFAULT_INITIAL_CLASS = {
-    id: 'cls_apex_11a',
-    name: 'Grade 11 - Advanced STEM Cohort',
+    id: 'cls_new',
+    name: 'New Class',
     academicYear: '2026-2027',
-    term: 'Fall Semester Final Examination',
+    term: 'Current Semester Final Examination',
     schoolName: 'Apex International Academy',
-    schoolMotto: 'Excellence in Knowledge & Character',
-    schoolAddress: '100 University Boulevard, Academic City',
-    principalName: 'Dr. Evelyn Vance, Ph.D.',
-    teacherName: 'Prof. Marcus Holloway',
-    gradingSystem: 'standard', // 'standard', 'us', 'cbse', 'uk'
+    schoolMotto: '',
+    schoolAddress: '',
+    principalName: '',
+    teacherName: '',
+    gradingSystem: 'standard',
     passingPercentage: 40.0,
     enableWeights: false,
-    reportCardTemplate: 'ivy', // 'ivy', 'modern', 'stem'
-    students: [
-      {
-        id: 'std_101',
-        name: 'Alexander Chen',
-        rollNo: '2026-CS-101',
-        className: 'Grade 11-A',
-        term: 'Fall Semester Final',
-        attendance: { present: 98, total: 100, percentage: 98.0 },
-        behavior: { conduct: 'A+', effort: 'A+', teamwork: 'A' },
-        subjects: [
-          { id: 1, name: 'Advanced Mathematics', obtained: 98, max: 100, credits: 4 },
-          { id: 2, name: 'AP Physics C', obtained: 94, max: 100, credits: 4 },
-          { id: 3, name: 'Computer Science & AI', obtained: 100, max: 100, credits: 3 },
-          { id: 4, name: 'Chemistry & Lab', obtained: 88, max: 100, credits: 3 },
-          { id: 5, name: 'World Literature', obtained: 85, max: 100, credits: 2 }
-        ]
-      },
-      {
-        id: 'std_102',
-        name: 'Samantha Rivera',
-        rollNo: '2026-CS-102',
-        className: 'Grade 11-A',
-        term: 'Fall Semester Final',
-        attendance: { present: 95, total: 100, percentage: 95.0 },
-        behavior: { conduct: 'A', effort: 'A', teamwork: 'A+' },
-        subjects: [
-          { id: 1, name: 'Advanced Mathematics', obtained: 91, max: 100, credits: 4 },
-          { id: 2, name: 'AP Physics C', obtained: 86, max: 100, credits: 4 },
-          { id: 3, name: 'Computer Science & AI', obtained: 96, max: 100, credits: 3 },
-          { id: 4, name: 'Chemistry & Lab', obtained: 79, max: 100, credits: 3 },
-          { id: 5, name: 'World Literature', obtained: 92, max: 100, credits: 2 }
-        ]
-      },
-      {
-        id: 'std_103',
-        name: 'Lucas Montgomery',
-        rollNo: '2026-CS-103',
-        className: 'Grade 11-A',
-        term: 'Fall Semester Final',
-        attendance: { present: 88, total: 100, percentage: 88.0 },
-        behavior: { conduct: 'B+', effort: 'B', teamwork: 'B+' },
-        subjects: [
-          { id: 1, name: 'Advanced Mathematics', obtained: 72, max: 100, credits: 4 },
-          { id: 2, name: 'AP Physics C', obtained: 64, max: 100, credits: 4 },
-          { id: 3, name: 'Computer Science & AI', obtained: 85, max: 100, credits: 3 },
-          { id: 4, name: 'Chemistry & Lab', obtained: 68, max: 100, credits: 3 },
-          { id: 5, name: 'World Literature', obtained: 76, max: 100, credits: 2 }
-        ]
-      },
-      {
-        id: 'std_104',
-        name: 'Maya Patel',
-        rollNo: '2026-CS-104',
-        className: 'Grade 11-A',
-        term: 'Fall Semester Final',
-        attendance: { present: 96, total: 100, percentage: 96.0 },
-        behavior: { conduct: 'A', effort: 'A+', teamwork: 'A' },
-        subjects: [
-          { id: 1, name: 'Advanced Mathematics', obtained: 88, max: 100, credits: 4 },
-          { id: 2, name: 'AP Physics C', obtained: 91, max: 100, credits: 4 },
-          { id: 3, name: 'Computer Science & AI', obtained: 93, max: 100, credits: 3 },
-          { id: 4, name: 'Chemistry & Lab', obtained: 95, max: 100, credits: 3 },
-          { id: 5, name: 'World Literature', obtained: 89, max: 100, credits: 2 }
-        ]
-      },
-      {
-        id: 'std_105',
-        name: 'Ethan Gallagher',
-        rollNo: '2026-CS-105',
-        className: 'Grade 11-A',
-        term: 'Fall Semester Final',
-        attendance: { present: 79, total: 100, percentage: 79.0 },
-        behavior: { conduct: 'C+', effort: 'C', teamwork: 'B-' },
-        subjects: [
-          { id: 1, name: 'Advanced Mathematics', obtained: 48, max: 100, credits: 4 },
-          { id: 2, name: 'AP Physics C', obtained: 34, max: 100, credits: 4 }, // Failed
-          { id: 3, name: 'Computer Science & AI', obtained: 62, max: 100, credits: 3 },
-          { id: 4, name: 'Chemistry & Lab', obtained: 51, max: 100, credits: 3 },
-          { id: 5, name: 'World Literature', obtained: 58, max: 100, credits: 2 }
-        ]
-      }
-    ]
+    reportCardTemplate: 'ivy',
+    students: []
   };
 
   /**
@@ -203,7 +122,7 @@ const StorageManager = (() => {
    * Generates default initial sandbox data based on role and identity
    */
   /**
-   * The empty workspace every new account gets. The demo seeds above are kept only for the three demo addresses.
+   * The empty workspace every new account gets. There is no sample data in this product.
    */
   function createBlankSandbox({ user, email, role, name, institution }) {
     const owner = user || {};
@@ -235,145 +154,12 @@ const StorageManager = (() => {
   }
 
   function createInitialSandboxForUser(user) {
-    const role = (user && user.role) ? user.role : 'student';
-    const email = (user && user.email) ? user.email.toLowerCase() : '';
-    const name = (user && user.name) ? user.name : 'Student User';
-    const institution = (user && user.institution) ? user.institution : 'Apex International Academy';
-    const rollNo = (user && user.rollNo) ? user.rollNo : '2026-ST-001';
-
-    // 1. Pre-seeded Faculty Demo Account (only the named demo address: every other account starts blank)
-    if (email === 'teacher@apex.edu') {
-      return {
-        userId: user.id || 'usr_teacher_01',
-        email: email || 'teacher@apex.edu',
-        role: 'faculty',
-        classData: JSON.parse(JSON.stringify(DEFAULT_INITIAL_CLASS)),
-        tasks: [
-          {
-            id: 'tsk_fac_01',
-            title: 'Verify & sign Fall Semester Grade Reports',
-            subject: 'Academic Administration',
-            priority: 'high',
-            dueDate: new Date(Date.now() + 86400000 * 2).toISOString().slice(0, 10),
-            completed: false,
-            createdAt: new Date().toISOString()
-          },
-          {
-            id: 'tsk_fac_02',
-            title: 'Schedule remedial math session for Ethan Gallagher',
-            subject: 'Advanced Mathematics',
-            priority: 'high',
-            dueDate: new Date(Date.now() + 86400000 * 3).toISOString().slice(0, 10),
-            completed: false,
-            createdAt: new Date().toISOString()
-          },
-          {
-            id: 'tsk_fac_03',
-            title: 'Publish class cohort analytics to Principal Vance',
-            subject: 'Cohort Diagnostics',
-            priority: 'medium',
-            dueDate: new Date(Date.now() + 86400000 * 5).toISOString().slice(0, 10),
-            completed: false,
-            createdAt: new Date().toISOString()
-          }
-        ],
-        preferences: { theme: 'light', reportCardTemplate: 'ivy' },
-        updatedAt: new Date().toISOString()
-      };
-    }
-
-    // 2. Pre-seeded Student Demo Account (Alexander Chen)
-    if (email === 'student@apex.edu') {
-      const alexStudent = DEFAULT_INITIAL_CLASS.students[0];
-      return {
-        userId: user.id || 'usr_student_01',
-        email: email,
-        role: 'student',
-        classData: {
-          id: 'cls_alex_chen',
-          name: 'Alexander Chen - Academic Portfolio',
-          academicYear: '2026-2027',
-          term: 'Fall Semester Final Examination',
-          schoolName: 'Apex International Academy',
-          schoolMotto: 'Excellence in Knowledge & Character',
-          schoolAddress: '100 University Boulevard, Academic City',
-          principalName: 'Dr. Evelyn Vance, Ph.D.',
-          teacherName: 'Prof. Marcus Holloway',
-          gradingSystem: 'standard',
-          passingPercentage: 40.0,
-          enableWeights: false,
-          reportCardTemplate: 'ivy',
-          students: [JSON.parse(JSON.stringify(alexStudent))]
-        },
-        tasks: [
-          {
-            id: 'tsk_std_01',
-            title: 'Review World Literature Essay Feedback (Weakest Subject Focus)',
-            subject: 'World Literature',
-            priority: 'high',
-            dueDate: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
-            completed: false,
-            createdAt: new Date().toISOString()
-          },
-          {
-            id: 'tsk_std_02',
-            title: 'Complete AP Physics C Lab Simulation Worksheet',
-            subject: 'AP Physics C',
-            priority: 'medium',
-            dueDate: new Date(Date.now() + 86400000 * 3).toISOString().slice(0, 10),
-            completed: false,
-            createdAt: new Date().toISOString()
-          },
-          {
-            id: 'tsk_std_03',
-            title: 'Submit Computer Science AI Final Project Documentation',
-            subject: 'Computer Science & AI',
-            priority: 'low',
-            dueDate: new Date(Date.now() + 86400000 * 4).toISOString().slice(0, 10),
-            completed: true,
-            createdAt: new Date().toISOString()
-          }
-        ],
-        preferences: { theme: 'light', reportCardTemplate: 'ivy' },
-        updatedAt: new Date().toISOString()
-      };
-    }
-
-    // 3. Pre-seeded Administrator Demo Account
-    if (email === 'admin@apex.edu') {
-      return {
-        userId: user.id || 'usr_admin_01',
-        email: email || 'admin@apex.edu',
-        role: 'admin',
-        classData: JSON.parse(JSON.stringify(DEFAULT_INITIAL_CLASS)),
-        tasks: [
-          {
-            id: 'tsk_adm_01',
-            title: 'Audit school-wide grading scale standards & thresholds',
-            subject: 'Compliance',
-            priority: 'high',
-            dueDate: new Date(Date.now() + 86400000 * 2).toISOString().slice(0, 10),
-            completed: false,
-            createdAt: new Date().toISOString()
-          },
-          {
-            id: 'tsk_adm_02',
-            title: 'Review faculty digital signatures and official certificates',
-            subject: 'Institutional Records',
-            priority: 'medium',
-            dueDate: new Date(Date.now() + 86400000 * 4).toISOString().slice(0, 10),
-            completed: false,
-            createdAt: new Date().toISOString()
-          }
-        ],
-        preferences: { theme: 'light', reportCardTemplate: 'ivy' },
-        updatedAt: new Date().toISOString()
-      };
-    }
-
-    // 4. Every other account (all new accounts): an empty workspace. Nothing is invented: no students, marks,
-    //    attendance or tasks, so the GPA and the class average only ever show what the user has entered.
-    return createBlankSandbox({ user, email, role, name, institution });
+    const owner = user || {};
+    const email = owner.email ? String(owner.email).trim().toLowerCase() : '';
+    const role = owner.role || 'faculty';
+    const name = owner.name || 'New account';
+    const institution = owner.institution || 'Apex International Academy';
+    return createBlankSandbox({ user: owner, email, role, name, institution });
   }
 
   /**
@@ -382,22 +168,13 @@ const StorageManager = (() => {
    */
   function loadUserDataForAccount(user) {
     if (!user) {
+      // Sign-in is required, so this is only an empty placeholder: nothing is read from or written to storage.
       return {
-        userId: 'guest',
+        userId: null,
         email: null,
         role: 'guest',
-        classData: loadActiveClass(),
-        tasks: [
-          {
-            id: 'tsk_guest_01',
-            title: 'Explore Student Grade & Report Card Studio',
-            subject: 'Demo',
-            priority: 'medium',
-            dueDate: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
-            completed: false,
-            createdAt: new Date().toISOString()
-          }
-        ],
+        classData: createBlankSandbox({ user: {}, email: '', role: 'faculty', name: 'Workspace', institution: 'Apex International Academy' }).classData,
+        tasks: [],
         preferences: { theme: 'light' },
         updatedAt: new Date().toISOString()
       };
@@ -429,12 +206,7 @@ const StorageManager = (() => {
    * Saves the isolated sandbox data for a specific user account.
    */
   function saveUserDataForAccount(user, data) {
-    if (!user) {
-      if (data && data.classData) {
-        saveActiveClass(data.classData);
-      }
-      return true;
-    }
+    if (!user) return false; // only a signed-in account is ever saved
 
     const key = getUserSandboxKey(user);
     try {
@@ -519,45 +291,6 @@ const StorageManager = (() => {
   function getTasks(user) {
     const sandbox = loadUserDataForAccount(user);
     return sandbox.tasks || [];
-  }
-
-  /**
-   * Loads active class data from storage (for backward compatibility and guest mode)
-   */
-  function loadActiveClass() {
-    try {
-      const saved = storage.getItem(STORAGE_KEY_ACTIVE_CLASS);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed && Array.isArray(parsed.students) && parsed.students.length > 0) {
-          return parsed;
-        }
-      }
-    } catch (e) {
-      console.warn('Failed to load active class from storage, using defaults:', e);
-    }
-    return JSON.parse(JSON.stringify(DEFAULT_INITIAL_CLASS));
-  }
-
-  /**
-   * Save active class data to storage (for backward compatibility and guest mode)
-   */
-  function saveActiveClass(classData) {
-    try {
-      return storage.setItem(STORAGE_KEY_ACTIVE_CLASS, JSON.stringify(classData));
-    } catch (e) {
-      console.error('Storage save error:', e);
-      return false;
-    }
-  }
-
-  /**
-   * Reset to fresh default demo data
-   */
-  function resetToDefault() {
-    const fresh = JSON.parse(JSON.stringify(DEFAULT_INITIAL_CLASS));
-    saveActiveClass(fresh);
-    return fresh;
   }
 
   // -------------------------------------------------------------------------
@@ -731,9 +464,6 @@ const StorageManager = (() => {
     addTask,
     toggleTask,
     deleteTask,
-    loadActiveClass,
-    saveActiveClass,
-    resetToDefault,
     isValidSignature,
     normalizeClassData,
     importClassFromJSON,

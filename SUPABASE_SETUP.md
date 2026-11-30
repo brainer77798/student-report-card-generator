@@ -173,47 +173,26 @@ the files `index.html`, `css/`, and `js/` (including `js/vendor/`). Before publi
 3. Deploy the Edge Function and set `APP_ORIGIN` to the production address (step 9).
 4. Check that the page loads without the yellow banner, then run one sign-up, one reset and one sign-in.
 
-## 12. Existing local accounts and migration
+## 12. No local or demo accounts
 
-Before cloud accounts, the app kept accounts **in the browser only** (`localStorage`). Those accounts were never
-uploaded to Supabase, and their password hashes cannot be copied into Supabase (the formats differ). The app handles
-them like this:
+Earlier builds kept accounts in each browser and included demo logins. Those are removed: the app has no local
+account, no demo login and no sample data. Every account is a Supabase account, created with a six-digit code sent to
+the owner's inbox. Accounts from older browser-only builds were never uploaded and cannot be recovered by this app.
 
-- **Nothing is deleted.** Local accounts and their gradebooks stay in the browser.
-- **Local sign-in still works** for those accounts, including the demo accounts (`teacher@apex.edu`, and so on).
-- **Forgot password** for a local account sends its code through the old e-mail gateway (EmailJS, if configured), as before.
-- **Upgrade to a cloud account**: once signed in locally, open the account menu → **Upgrade to Cloud Account** and enter
-  your password. Supabase e-mails a code to confirm the address. After the code is confirmed, the gradebook is copied
-  to the cloud identity, the copy is compared with the original, and only then is the local record marked as
-  moved. The local record stays as a backup.
-- If an address already has a cloud account, sign-up is refused and the app tells you to sign in.
-- A local account that has been moved cannot be used for local sign-in any more; use the cloud sign-in with the same
-  e-mail and password.
+## 13. Where the data lives
 
-## 13. What stays on this device (local-only features)
-
-Cloud accounts sign people in. They do **not** sync the gradebook: each student's grades, subjects, tasks, signatures
-and settings remain in the browser's `localStorage`, keyed by the account's e-mail address. That means:
-
-- Signing in on another browser or computer gives an empty workspace. Use **JSON Backup / Restore** or **CSV** to
-  move data between devices.
-- Clearing the browser's site data removes the gradebook (the cloud account remains and can sign in again).
-- Deleting the cloud account also removes the gradebook from this browser.
-
-The Streamlit edition (`streamlit_app.py`) uses the same Supabase project for accounts and e-mail codes, and saves each
-teacher's workspace in the `workspaces` table (see step 3b). Hosted on Streamlit Community Cloud it needs **no secrets**:
-the project URL and publishable key are public and built into `supabase_backend.py`. The CLI (`grade_generator.py`) does not
-use accounts at all.
+Each account's workspace (students, marks, attendance, tasks and settings) is one row in the `workspaces` table
+(step 3b), readable and writable only by that account. The web app and the Streamlit edition both save there, so the
+same account sees the same data on any browser. Deleting the account also deletes its row.
 
 ## 14. Security notes (read before going live)
 
 - **Codes** are one-time, expire, and are checked by Supabase. The app never stores a code and never shows one for a
   cloud account.
 - **Enumeration:** the reset and sign-up answers are the same whether or not an address has an account.
-- **Remember this device:** when ticked, the session is kept in `localStorage`; when not, it lives in this tab only.
+- **Remember this device:** when ticked, the session is kept in the browser's storage; when not, it lives in this tab only.
 - **Passwords:** cloud passwords travel to Supabase over HTTPS and are stored there, never in the app or in
-  `localStorage`. Local accounts (including the demo accounts, which share a public password) keep a salted hash in
-  the browser; they are not cloud accounts.
+  the browser's storage (session only). There are no local accounts.
 - **Roles** (Faculty, Student, Administrator) are self-declared labels that shape the screens. They are **not** an
   access-control boundary: the gradebook is in the browser, so anyone with the device can read it.
 - **Rate limits** come from Supabase (send and sign-in limits) and from the 60-second wait between codes.

@@ -13,7 +13,6 @@
     "test:all": "npm test && npm run test:ui && npm run test:app",
     "streamlit": "node scripts/run-python.js -m streamlit run streamlit_app.py",
     "cli": "node scripts/run-python.js grade_generator.py",
-    "cli:demo": "node scripts/run-python.js grade_generator.py --demo",
     "vendor:supabase": "node scripts/vendor-supabase.js"
   },
   "devDependencies": {

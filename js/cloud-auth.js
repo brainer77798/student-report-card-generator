@@ -25,6 +25,7 @@ const CloudAuth = (() => {
   const GENERIC_CODE_ERROR = 'The verification code is invalid or has expired. Please try again or request a new code.';
 
   let client = null;
+  let endpoint = { url: '', key: '' };
   let configProblem = 'Cloud accounts are not set up yet. Add your Supabase project URL and publishable key to js/supabase-config.js (see SUPABASE_SETUP.md).';
   let codeLength = 6;
   let rememberPreference = true;
@@ -89,6 +90,24 @@ const CloudAuth = (() => {
   }
 
   // ------------------------------------------------------------------ validation helpers
+  /** The password-strength meter shown while a password is typed (same tiers the web app always used). */
+  function evaluatePasswordStrength(password) {
+    if (!password) return { score: 0, label: 'None', color: '#94a3b8', percentage: 0 };
+    let score = 0;
+    if (password.length >= 8) score++;
+    if (password.length >= 12) score++;
+    if (/[A-Z]/.test(password) && /[a-z]/.test(password)) score++;
+    if (/[0-9]/.test(password)) score++;
+    if (/[^A-Za-z0-9]/.test(password)) score++;
+    const tiers = [
+      { score: 1, label: 'Weak', color: '#ef4444', percentage: 25 },
+      { score: 2, label: 'Fair', color: '#f59e0b', percentage: 50 },
+      { score: 3, label: 'Good', color: '#3b82f6', percentage: 75 },
+      { score: 4, label: 'Strong', color: '#10b981', percentage: 100 }
+    ];
+    return tiers[Math.min(4, Math.max(1, score)) - 1];
+  }
+
   function normalizeEmail(value) {
     return String(value || '').trim().toLowerCase();
   }
@@ -253,6 +272,7 @@ const CloudAuth = (() => {
       return { configured: false, error: configProblem };
     }
 
+    endpoint = { url: url.replace(/\/$/, ''), key };
     client = factory(url, key, {
       auth: {
         persistSession: true,
@@ -311,6 +331,75 @@ const CloudAuth = (() => {
     writeRecoveryEmail(null);
     if (client) await safeCall(() => client.auth.signOut({ scope: 'local' }));
     return { success: true };
+  }
+
+  // ------------------------------------------------------------------ the account's workspace (one private row)
+  /**
+   * Loads this account's workspace from the `workspaces` table (row-level security: only its own row is returned).
+   * Resolves to { classData, tasks } or null for a brand-new account. Rejects with a sentence the user can read.
+   */
+  async function loadWorkspace() {
+    const session = await currentSession();
+    const { data } = await safeCall(() => client.auth.getSession());
+    const token = data && data.session ? data.session.access_token : session.token;
+    const res = await restCall(`/rest/v1/workspaces?select=data&user_id=eq.${encodeURIComponent(session.uid)}`, { token });
+    const rows = await res.json();
+    const row = Array.isArray(rows) ? rows[0] : null;
+    return row && row.data && row.data.classData ? row.data : null;
+  }
+
+  /** Saves the workspace. Saves run one after another, so the newest state always wins. */
+  let saveChain = Promise.resolve();
+  function saveWorkspace(payload) {
+    saveChain = saveChain.catch(() => {}).then(async () => {
+      const session = await currentSession();
+      const { data } = await safeCall(() => client.auth.getSession());
+      const token = data && data.session ? data.session.access_token : session.token;
+      await restCall("/rest/v1/workspaces?on_conflict=user_id", {
+        token,
+        method: "POST",
+        headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: { user_id: session.uid, data: { classData: payload.classData, tasks: payload.tasks || [], preferences: payload.preferences || {} } }
+      });
+    });
+    return saveChain;
+  }
+
+  /** The signed-in user's id and token, or a sentence saying the session has ended. */
+  async function currentSession() {
+    if (!client) throw new Error(configProblem);
+    const { data } = await safeCall(() => client.auth.getSession());
+    if (!data || !data.session || !data.session.user) {
+      const err = new Error("Your session has ended. Please sign in again.");
+      err.code = "no_session";
+      throw err;
+    }
+    return { uid: data.session.user.id, token: data.session.access_token };
+  }
+
+  async function restCall(path, options = {}) {
+    if (!endpoint.url) throw new Error(configProblem);
+    let response;
+    try {
+      response = await fetch(endpoint.url + path, {
+        method: options.method || "GET",
+        headers: Object.assign({
+          apikey: endpoint.key,
+          Authorization: "Bearer " + (options.token || endpoint.key),
+          "Content-Type": "application/json"
+        }, options.headers || {}),
+        body: options.body ? JSON.stringify(options.body) : undefined
+      });
+    } catch (e) {
+      throw new Error("Network problem: your workspace could not be reached. Check your connection; your work is kept on screen.");
+    }
+    if (!response.ok) {
+      if (response.status === 404 || /workspaces/.test(await response.clone().text().catch(() => ""))) {
+        throw new Error("The workspaces table is not set up yet. Run supabase/schema.sql once in the Supabase SQL Editor (see SUPABASE_SETUP.md).");
+      }
+      throw new Error("Your changes could not be saved. Please try again.");
+    }
+    return response;
   }
 
   // ------------------------------------------------------------------ sign-up and sign-in
@@ -522,10 +611,14 @@ const CloudAuth = (() => {
     setRemember,
     normalizeEmail,
     passwordProblem,
+    evaluatePasswordStrength,
     describeError,
     mapUser,
     toSession,
     restore,
+    loadWorkspace,
+    saveWorkspace,
+    whenSaved: () => saveChain.catch(() => {}),
     pendingRecoveryEmail,
     logout,
     register,

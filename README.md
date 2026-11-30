@@ -4,9 +4,9 @@ Three editions that share one set of grading rules:
 
 | Edition | Run it | Accounts | Data |
 |---|---|---|---|
-| **Web app** (`index.html`, `js/`) | `npm start`, then open http://localhost:3000 | **Cloud accounts** (Supabase Auth) and local accounts | the browser (`localStorage`) |
+| **Web app** (`index.html`, `js/`) | `npm start`, then open http://localhost:3000 | **Supabase accounts** (sign-in required) | the account's row in the Supabase project |
 | **Streamlit edition** (`streamlit_app.py`, `app_backend.py`, `supabase_backend.py`) | `streamlit run streamlit_app.py` (or the hosted app) | the same Supabase accounts and e-mail codes as the web app | the Supabase project (one private row per account) |
-| **Command-line tool** (`grade_generator.py`) | `python grade_generator.py` (or `--demo`) | none | prints to the terminal |
+| **Command-line tool** (`grade_generator.py`) | `python grade_generator.py` | none | prints to the terminal |
 
 All three compute the same percentages, GPAs, grades, statuses, remarks, rankings and verification codes. The
 automated tests compare the JavaScript and Python engines number by number.
@@ -18,15 +18,14 @@ npm install
 npm start                 # web app at http://localhost:3000 (serves only the app files)
 ```
 
-Demo accounts (local, in the browser only): `teacher@apex.edu`, `student@apex.edu`, `admin@apex.edu`, password
-`Password123!`. They are for trying the app; they are not cloud accounts.
+There is no demo mode. Create an account with your e-mail address: Supabase e-mails a six-digit code, and the
+app asks for it. Setting up the Supabase project and e-mail is in **[SUPABASE_SETUP.md](SUPABASE_SETUP.md)**.
 
 Streamlit edition and CLI (Python 3.10 or newer):
 
 ```bash
 pip install -r requirements.txt
 streamlit run streamlit_app.py
-python grade_generator.py --demo
 ```
 
 ## Accounts
@@ -37,13 +36,11 @@ python grade_generator.py --demo
   for every address, codes are one-time and expire, and the password changes only after the code is checked.
 - **Change password** and **Delete account** ask for your current password again. Deletion runs in a Supabase Edge
   Function that acts only on the caller's own account.
-- **Local accounts** from before cloud accounts keep working. Each can be upgraded to a cloud account; the gradebook is
-  copied, checked, and the local record is kept as a backup.
-- **Remember this device** keeps the session in `localStorage`. When it is off, the session ends with the browser tab.
+- **Remember this device** keeps the session in the browser's storage. When it is off, the session ends with the browser tab.
 
 Setup (Supabase project, e-mail templates, Resend SMTP, Edge Function): see **[SUPABASE_SETUP.md](SUPABASE_SETUP.md)**
 and the templates in **[SUPABASE_EMAIL_TEMPLATES.md](SUPABASE_EMAIL_TEMPLATES.md)**. Until the project URL and publishable
-key are set in `js/supabase-config.js`, the app says cloud accounts are not set up and local accounts still work.
+key are set in `js/supabase-config.js`, the app says accounts are not set up and nobody can sign in.
 
 ## Grading rules
 
@@ -77,13 +74,13 @@ compare both encoders module by module.
 Studio (student details, subjects, marks, attendance left blank until entered), Class Gradebook (roster, CSV import and
 export with duplicate-roll checks, JSON backup and restore), Analytics (cohort average, median, pass rate, grade
 histogram in the scale's own order), study Tasks, report cards (three templates, QR code, drawn or pasted signatures
-kept with the class), batch printing of all cards, and an e-mail "Delivery Center" for local demo codes.
+kept with the class), batch printing of all cards,.
 
 ## Tests
 
 ```bash
 npm test          # grading engine (JS), cloud-account logic with a fake Supabase, CLI tests
-npm run test:ui   # the real index.html in a DOM: sign-up, recovery, account actions, upgrade
+npm run test:ui   # the real index.html in a DOM: sign-in required, sign-up, recovery, workspace save, account actions
 npm run test:app  # Streamlit edition and backend: JS/Python parity, QR parity, UI tests (needs requirements.txt)
 ```
 
@@ -96,11 +93,10 @@ project or your e-mail delivery; test those as described in SUPABASE_SETUP.md, s
 ```
 index.html, css/style.css          web app screens and styles
 js/app.js                          web app controller (screens, studio, analytics, print)
-js/account.js                      routes sign-in, sign-up, recovery and upgrades to local or cloud accounts
+js/account.js                      the account calls the screens make (all cloud)
 js/cloud-auth.js                   Supabase Auth: sign-up, codes, recovery, change password, delete account
 js/supabase-config.js              public project URL and publishable key (fill this in)
 js/vendor/supabase.umd.js          the Supabase JavaScript SDK v2, vendored (npm run vendor:supabase refreshes it)
-js/auth.js                         local accounts (before cloud accounts; still used for existing users)
 js/calculator.js                   grading engine (JS)  |  js/storage.js  per-account gradebooks
 js/qrcode.js, js/sha256.js         QR encoder and SHA-256 (web)  |  js/validator.js, js/emailService.js
 server.js                          static server that serves only index.html, css/ and js/
@@ -120,9 +116,9 @@ LEARNING_GUIDE.md                  how the code works, section by section
 
 ## Limits and honest notes
 
-- The web app's gradebooks are **local to each browser**. Cloud accounts do not sync grades between devices.
+- The web app keeps each account's workspace in its Supabase row, so signing in from another browser shows the same data.
 - Roles (Faculty, Student, Administrator) are labels that shape the screens. They are not an access-control boundary.
-- Local accounts keep a PBKDF2 hash in the browser. Cloud passwords are stored by Supabase, never in the app.
+- Passwords are stored by Supabase only. Nothing about an account is kept in the app or in the browser except the session.
 - The Streamlit edition signs people in with the same Supabase project, and its session ends when the browser tab is
   refreshed (no cookie is stored): sign in again. Accounts created in the old SQLite-based Streamlit edition were not
   migrated; they were kept in a temporary folder that Streamlit Cloud erases on restart.

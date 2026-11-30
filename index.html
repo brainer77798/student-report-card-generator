@@ -77,13 +77,6 @@
           <span id="theme-icon">🌙</span>
         </button>
 
-        <!-- Official Email Delivery Center / Live Inbox -->
-        <button class="btn btn-outline btn-icon" id="open-inbox-btn"
-          title="Official Third-Party Delivery Inbox & Verification Codes" style="position: relative;">
-          📨
-          <span class="inbox-counter-badge" id="inbox-badge-count" style="display: none;">0</span>
-        </button>
-
         <!-- Authenticated User Profile Pill / Login Button -->
         <div style="position: relative;">
           <button type="button" class="user-profile-btn" id="user-profile-btn" title="Account & Security">
@@ -95,7 +88,7 @@
           <!-- User Dropdown Menu -->
           <div class="user-dropdown-menu" id="user-dropdown-menu">
             <div class="user-dropdown-header">
-              <div style="font-weight: 800; font-size: 0.9rem;" id="dd-user-name">Guest</div>
+              <div style="font-weight: 800; font-size: 0.9rem;" id="dd-user-name">Not signed in</div>
               <div style="font-size: 0.75rem; color: var(--text-muted);" id="dd-user-email">teacher@apex.edu</div>
               <div style="margin-top: 0.25rem;">
                 <span class="user-role-badge role-faculty" id="dd-user-role">Faculty / Teacher</span>
@@ -106,9 +99,6 @@
             </div>
             <div class="user-dropdown-item" id="menu-change-password">
               🔑 Change Password
-            </div>
-            <div class="user-dropdown-item" id="menu-upgrade-cloud" style="display: none;">
-              ☁️ Upgrade to Cloud Account
             </div>
             <div class="user-dropdown-item" id="menu-delete-account" style="display: none; color: var(--danger-primary);">
               🗑️ Delete Account
@@ -790,7 +780,7 @@
               1. Module 1 (calculator.js): Support weighted GPAs, configurable grading scales
               (US 4.0, CBSE 10-point, UK Honours), and cohort analytics (mean, median, histogram).
               2. Module 2 (validator.js): Defensive parser handling CSV rosters and numerical bounds.
-              3. Module 3 (auth.js): SHA-256 cryptographic authentication, multi-role RBAC,
+              3. Module 3 (cloud-auth.js): Supabase accounts, e-mailed codes and multi-role access,
               6-digit OTP verification, and password reset workflows.
               4. Module 4 (Challenge Feature): O(N) detection of strongest & weakest subjects,
               computing score deficits and tailored 30-min recovery action plans."
@@ -878,22 +868,6 @@
             </ul>
           </div>
 
-          <!-- Pillar 6: Third-Party Email Gateway -->
-          <div class="learn-card">
-            <span class="learn-tag" style="background: rgba(16, 185, 129, 0.15); color: #059669;">Pillar 6</span>
-            <h3 style="font-size: 1.2rem; font-weight: 700; margin-bottom: 0.5rem;">
-              6. Official Third-Party Email Verification & Delivery Gateway
-            </h3>
-            <p style="color: var(--text-muted); margin-bottom: 0.85rem;">
-              How password resets and security tokens are dispatched reliably:
-            </p>
-            <ul style="padding-left: 1.5rem; color: var(--text-muted); line-height: 1.8; font-size: 0.875rem;">
-              <li><strong>Real email via EmailJS:</strong> works straight from the browser. Without it the app runs in demo mode and says plainly that no email was sent.</li>
-              <li><strong>Interactive Live Delivery Center:</strong> Built-in zero-config inbox viewer modal to preview
-                HTML emails and test OTP flows offline.</li>
-            </ul>
-          </div>
-
         </div>
       </section>
 
@@ -935,23 +909,6 @@
         <!-- SUBPANEL 1: SIGN IN (LOGIN) -->
         <div id="auth-sub-signin" class="auth-subpanel">
 
-          <!-- One-Click Demo Logins -->
-          <div class="demo-accounts-strip">
-            <div style="font-size: 0.75rem; font-weight: 700; color: var(--text-muted);">⚡ Instant One-Click Demo Sign
-              In:</div>
-            <div>
-              <button type="button" class="demo-account-chip" id="demo-login-faculty">
-                👨‍🏫 Faculty (Prof. Holloway)
-              </button>
-              <button type="button" class="demo-account-chip" id="demo-login-student">
-                🎓 Student (Alexander Chen)
-              </button>
-              <button type="button" class="demo-account-chip" id="demo-login-admin">
-                🏛️ Admin (Dr. Evelyn Vance)
-              </button>
-            </div>
-          </div>
-
           <form id="signin-form">
             <div class="form-group" style="margin-bottom: 0.85rem;">
               <label class="form-label" for="signin-email">Email Address</label>
@@ -986,10 +943,6 @@
               Sign In to Grade Studio →
             </button>
           </form>
-          <p style="font-size: 0.72rem; color: var(--text-muted); text-align: center; margin-top: 0.85rem;">
-            Not ready to sign in? Close this window to look around as a <strong>guest</strong>. Guest work stays in this
-            browser and is not tied to any account.
-          </p>
 
         </div>
 
@@ -1097,14 +1050,6 @@
             </p>
           </div>
 
-          <!-- Demo Helper Banner for Security Code Display -->
-          <div id="otp-demo-hint-box"
-            style="background: var(--info-bg); border: 1px solid var(--info-border); color: var(--info-text); border-radius: var(--radius-md); padding: 0.6rem 0.85rem; font-size: 0.8rem; margin-bottom: 1rem; text-align: center;">
-            <span id="otp-hint-label">Simulated Security Code: </span>
-            <strong id="otp-code-hint"
-              style="font-family: var(--font-mono); font-size: 1.1rem; letter-spacing: 0.1em; color: var(--primary-700);">------</strong>
-          </div>
-
           <form id="otp-form">
             <div class="otp-inputs-grid" id="otp-boxes-grid">
               <input type="text" maxlength="1" class="otp-box" data-idx="0" inputmode="numeric"
@@ -1123,7 +1068,6 @@
             <div style="display: flex; gap: 0.5rem; justify-content: center; flex-wrap: wrap; margin-top: 0.85rem;">
               <button type="button" class="btn btn-outline btn-sm" id="btn-resend-otp">📨 Send a new code</button>
               <button type="button" class="btn btn-outline btn-sm" id="btn-otp-change-email">✏️ Change email</button>
-              <button type="button" class="btn btn-outline btn-sm" id="btn-otp-gateway-settings">⚙️ Email settings</button>
             </div>
 
             <div style="text-align: center; margin-top: 1rem;">
@@ -1170,35 +1114,6 @@
             <div style="text-align: center; margin-top: 1rem;">
               <a href="#" class="back-to-signin-link"
                 style="font-size: 0.8rem; color: var(--text-muted); text-decoration: none;">← Back to Sign In</a>
-            </div>
-          </form>
-        </div>
-
-        <!-- ACCOUNT: upgrade a local account to a cloud account -->
-        <div id="auth-sub-upgrade" class="auth-subpanel" style="display: none;">
-          <div style="text-align: center; margin-bottom: 1rem;">
-            <div style="font-size: 2rem;">☁️</div>
-            <h4 style="font-size: 1.1rem; font-weight: 800;">Upgrade to a cloud account</h4>
-            <p style="font-size: 0.8rem; color: var(--text-muted);">We will email a code to confirm this address, then copy your gradebook to your cloud account. Your local copy stays as a backup.</p>
-          </div>
-          <form id="upgrade-form">
-            <div class="form-group" style="margin-bottom: 0.85rem;">
-              <label class="form-label" for="upgrade-email">Email Address</label>
-              <input type="email" id="upgrade-email" class="form-control" readonly>
-            </div>
-            <div class="form-group" style="margin-bottom: 1rem;">
-              <label class="form-label" for="upgrade-password">Your current password</label>
-              <div class="password-input-wrapper">
-                <input type="password" id="upgrade-password" class="form-control" autocomplete="current-password" maxlength="1024" required>
-                <button type="button" class="password-toggle-btn" data-target="upgrade-password" aria-label="Show or hide password">👁️</button>
-              </div>
-            </div>
-            <button type="submit" class="btn btn-primary" style="width: 100%; padding: 0.7rem;" id="upgrade-submit-btn">
-              Upgrade and send code →
-            </button>
-            <div style="text-align: center; margin-top: 1rem;">
-              <a href="#" class="back-to-signin-link"
-                style="font-size: 0.8rem; color: var(--text-muted); text-decoration: none;">← Not now</a>
             </div>
           </form>
         </div>
@@ -1327,9 +1242,6 @@
         </div>
       </div>
       <div class="modal-footer" style="justify-content: space-between;">
-        <button type="button" class="btn btn-danger-outline btn-sm" id="reset-demo-class-btn">
-          🔄 Reset to Sample Data
-        </button>
         <button type="button" class="btn btn-primary" id="save-settings-btn">
           Save Configuration
         </button>
@@ -1363,143 +1275,10 @@
     </div>
   </div>
 
-  <!-- =========================================================================
-       MODAL 4: INCOMING EMAIL VIEWER / LIVE DELIVERY CENTER
-       ========================================================================= -->
-  <div class="modal-backdrop" id="inbox-modal" role="dialog" aria-modal="true" aria-labelledby="inbox-modal-title">
-    <div class="modal-window" style="max-width: 720px;">
-      <div class="modal-header">
-        <div style="display: flex; align-items: center; gap: 0.5rem;">
-          <h3 class="card-title" id="inbox-modal-title">📨 Live Email Delivery Center</h3>
-          <span class="brand-badge" style="background: var(--primary-50); color: var(--primary-600);">Third-Party
-            Gateway</span>
-        </div>
-        <button type="button" class="btn btn-outline btn-sm" id="close-inbox-modal-btn">✕</button>
-      </div>
-
-      <div class="modal-body" style="padding: 1.25rem;">
-        <div
-          style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 1rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
-          <span>Every send attempt is listed here: really emailed (EmailJS), failed (with the reason), or demo (nothing was emailed).</span>
-          <button type="button" class="btn btn-outline btn-sm" id="btn-open-gateway-settings-from-inbox">
-            ⚙️ Gateway Settings
-          </button>
-        </div>
-
-        <div
-          style="display: grid; grid-template-columns: 240px 1fr; gap: 1rem; min-height: 380px; border: 1px solid var(--border-color); border-radius: var(--radius-md); overflow: hidden;">
-          <!-- Dispatched Email List Sidebar -->
-          <div
-            style="border-right: 1px solid var(--border-color); background: var(--bg-card-subtle); overflow-y: auto; max-height: 480px;"
-            id="inbox-email-list">
-            <!-- Rendered dynamically -->
-          </div>
-
-          <!-- Email Full Content Viewer -->
-          <div style="display: flex; flex-direction: column; background: #ffffff; overflow-y: auto; max-height: 480px;"
-            id="inbox-email-viewer">
-            <div style="padding: 2rem; text-align: center; color: var(--text-muted); margin: auto;">
-              <div style="font-size: 2.2rem; margin-bottom: 0.5rem;">📬</div>
-              <p style="font-size: 0.875rem;">Select an email on the left or send a verification code to inspect
-                delivery.</p>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="modal-footer" style="justify-content: space-between;">
-        <button type="button" class="btn btn-danger-outline btn-sm" id="clear-inbox-btn">
-          🗑️ Clear Inbox
-        </button>
-        <button type="button" class="btn btn-outline btn-sm" id="close-inbox-modal-footer-btn">
-          Close Inbox
-        </button>
-      </div>
-    </div>
-  </div>
-
-  <!-- =========================================================================
-       MODAL 5: THIRD-PARTY EMAIL GATEWAY CONFIGURATION
-       ========================================================================= -->
-  <div class="modal-backdrop" id="email-gateway-modal" role="dialog" aria-modal="true" aria-labelledby="gateway-title">
-    <div class="modal-window" style="max-width: 580px;">
-      <div class="modal-header">
-        <h3 class="card-title" id="gateway-title">⚙️ Third-Party Email Gateway Settings</h3>
-        <button type="button" class="btn btn-outline btn-sm" id="close-gateway-modal-btn">✕</button>
-      </div>
-
-      <div class="modal-body">
-        <p style="font-size: 0.825rem; color: var(--text-muted); margin-bottom: 1rem;">
-          By default the app runs in <strong>demo mode</strong>: <strong>no email is sent</strong>; verification
-          codes are shown on screen and kept in the in-app Delivery Center. To receive real emails (account
-          verification and password reset), connect a free <strong>EmailJS</strong> account below.
-        </p>
-
-        <div class="form-group" style="margin-bottom: 1rem;">
-          <label class="form-label" for="cfg-email-provider">Email Service Provider</label>
-          <select id="cfg-email-provider" class="form-control">
-            <option value="managed">🧪 Demo mode (no email is sent; codes shown on screen)</option>
-            <option value="emailjs">⚡ EmailJS (sends real email from the browser)</option>
-          </select>
-        </div>
-
-        <!-- EmailJS Fields -->
-        <div id="cfg-group-emailjs"
-          style="display: none; background: var(--bg-card-subtle); padding: 1rem; border-radius: var(--radius-md); border: 1px solid var(--border-color); margin-bottom: 1rem;">
-          <div style="font-size: 0.75rem; font-weight: 700; color: var(--primary-600); margin-bottom: 0.5rem;">EMAILJS
-            CREDENTIALS (from emailjs.com):</div>
-          <div class="form-group" style="margin-bottom: 0.65rem;">
-            <label class="form-label" for="cfg-emailjs-service">Service ID</label>
-            <input type="text" id="cfg-emailjs-service" class="form-control" placeholder="e.g. service_xxxxxx">
-          </div>
-          <div class="form-group" style="margin-bottom: 0.65rem;">
-            <label class="form-label" for="cfg-emailjs-template">Template ID</label>
-            <input type="text" id="cfg-emailjs-template" class="form-control" placeholder="e.g. template_xxxxxx">
-          </div>
-          <div class="form-group">
-            <label class="form-label" for="cfg-emailjs-publickey">Public Key (User ID)</label>
-            <input type="text" id="cfg-emailjs-publickey" class="form-control" placeholder="e.g. public_xxxxxx">
-          </div>
-          <ol style="margin: 0.85rem 0 0 1.1rem; padding: 0; font-size: 0.75rem; color: var(--text-muted); line-height: 1.55;">
-            <li>At <strong>emailjs.com</strong> create a free account, then <em>Email Services → Add service</em> (Gmail,
-              Outlook, ...). Copy its <strong>Service ID</strong>.</li>
-            <li><em>Email Templates → Create</em>. Set the <strong>To Email</strong> field to <code>{{to_email}}</code> and put
-              <code>{{verification_code}}</code> in the body (<code>{{message}}</code> holds a ready-made sentence). Copy the
-              <strong>Template ID</strong>.</li>
-            <li><em>Account → General</em>: copy the <strong>Public Key</strong>. Paste all three above, then press the test
-              button below and read the result.</li>
-          </ol>
-        </div>
-
-        <div style="display: flex; gap: 0.5rem; margin-top: 1rem;">
-          <button type="button" class="btn btn-outline btn-sm" id="btn-test-email-dispatch">
-            🧪 Send a test email
-          </button>
-        </div>
-        <div id="gateway-test-result" role="status" style="display: none; margin-top: 0.75rem; font-size: 0.8rem; word-break: break-word;"></div>
-        <p style="font-size: 0.7rem; color: var(--text-muted); margin-top: 0.75rem;">
-          Resend, SendGrid and similar APIs refuse requests from web pages (no CORS), so they cannot be used from this
-          browser app. They work in the Streamlit edition, which sends from a server.
-        </p>
-      </div>
-
-      <div class="modal-footer">
-        <button type="button" class="btn btn-outline" id="btn-cancel-gateway-settings">
-          Cancel
-        </button>
-        <button type="button" class="btn btn-primary" id="btn-save-gateway-settings">
-          Save Email Gateway Settings
-        </button>
-      </div>
-    </div>
-  </div>
-
   <!-- Batch print target: filled only while printing every card (see "Batch Print All Cards") -->
   <div id="batch-print-container" class="batch-print-container" aria-hidden="true"></div>
 
   <!-- Application Scripts -->
-  <script src="js/emailService.js"></script>
-  <script src="js/auth.js"></script>
   <script src="js/vendor/supabase.umd.js"></script>
   <script src="js/supabase-config.js"></script>
   <script src="js/cloud-auth.js"></script>

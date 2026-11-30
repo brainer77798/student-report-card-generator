@@ -374,56 +374,8 @@ def print_ascii_report_card(report: Dict[str, Any]) -> None:
 
 
 # ============================================================================
-# 5. CLI RUNNER & CLASSROOM DEMO
+# 5. CLI RUNNER
 # ============================================================================
-
-def run_sample_demo() -> None:
-    """Runs classroom cohort demo."""
-    sample_students = [
-        {
-            "name": "Alexander Chen", "roll": "2026-CS-101", "class": "Grade 11-A",
-            "subjects": [
-                {"name": "Advanced Mathematics", "obtained": 98.0, "max": 100.0, "credits": 4},
-                {"name": "AP Physics C",         "obtained": 94.0, "max": 100.0, "credits": 4},
-                {"name": "Computer Science & AI", "obtained": 100.0, "max": 100.0, "credits": 3}
-            ]
-        },
-        {
-            "name": "Samantha Rivera", "roll": "2026-CS-102", "class": "Grade 11-A",
-            "subjects": [
-                {"name": "Advanced Mathematics", "obtained": 91.0, "max": 100.0, "credits": 4},
-                {"name": "AP Physics C",         "obtained": 86.0, "max": 100.0, "credits": 4},
-                {"name": "Computer Science & AI", "obtained": 96.0, "max": 100.0, "credits": 3}
-            ]
-        },
-        {
-            "name": "Ethan Gallagher", "roll": "2026-CS-103", "class": "Grade 11-A",
-            "subjects": [
-                {"name": "Advanced Mathematics", "obtained": 48.0, "max": 100.0, "credits": 4},
-                {"name": "AP Physics C",         "obtained": 34.0, "max": 100.0, "credits": 4},
-                {"name": "Computer Science & AI", "obtained": 62.0, "max": 100.0, "credits": 3}
-            ]
-        }
-    ]
-
-    print("\n>>> RUNNING ENTERPRISE CLASSROOM REPORT GENERATOR <<<\n")
-    reports = [generate_overall_report(s, s["subjects"]) for s in sample_students]
-
-    # Print first student's card as sample
-    print_ascii_report_card(reports[0])
-
-    # Print Cohort Summary
-    analytics = compute_cohort_analytics(reports)
-    print("=" * 60)
-    print(f"{'CLASSROOM COHORT SUMMARY':^60}")
-    print("=" * 60)
-    print(f" Total Students Evaluated : {analytics['count']}")
-    print(f" Class Average Score     : {analytics['average']}%")
-    print(f" Class Median Score      : {analytics['median']}%")
-    print(f" Overall Pass Rate       : {analytics['pass_rate']}%")
-    print(f" Highest Performing Score: {analytics['highest']}%")
-    print("=" * 60 + "\n")
-
 
 def interactive_cli() -> None:
     """Interactive CLI."""
@@ -475,9 +427,6 @@ def interactive_cli() -> None:
 if __name__ == "__main__":
     _configure_output()
     if "--demo" in sys.argv:
-        run_sample_demo()
-    else:
-        if sys.stdin.isatty():
-            interactive_cli()
-        else:
-            run_sample_demo()
+        print("The sample classroom has been removed: this tool grades the students you enter.")
+        sys.exit(2)
+    interactive_cli()

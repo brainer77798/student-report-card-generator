@@ -9,8 +9,7 @@
  * Those live only in the Supabase dashboard (Authentication -> Emails -> SMTP settings) and in
  * Edge Function secrets. See SUPABASE_SETUP.md for the full walkthrough.
  *
- * Leaving these empty is supported: cloud sign-up and password recovery then show a clear
- * configuration message, while local accounts (the demo accounts and any older local accounts) keep working.
+ * Without them the app cannot sign anyone in: it shows a configuration message and nothing else.
  */
 window.APEX_SUPABASE_CONFIG = {
   url: 'https://gpzwbeeadxxnuanbcvav.supabase.co',

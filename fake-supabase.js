@@ -18,6 +18,7 @@ function createFakeSupabase(options = {}) {
   const throttles = new Map();  // normalised e-mail -> time before which no new code is sent
   const mailbox = [];           // { to, type, token }: what Supabase would e-mail
   const requests = [];          // every API call, for assertions
+  const workspaces = new Map(); // user id -> saved workspace (private to its owner, like row-level security)
   const listeners = [];
   let session = null;
   let nextId = 1;
@@ -201,15 +202,46 @@ function createFakeSupabase(options = {}) {
       if (!session) return { data: null, error: failure('Missing authorization header', 401) };
       // the function decides who is deleted from the verified caller, never from the request body
       users.delete(session.user.email);
+      workspaces.delete(session.user.id);
       session = null;
       emit('SIGNED_OUT');
       return { data: { success: true }, error: null };
     }
   };
 
+  // The REST calls to the workspaces table (fetch-compatible): only the token's own row can be read or written.
+  const respond = (status, body) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+    text: async () => (body === undefined ? '' : JSON.stringify(body)),
+    clone() { return respond(status, body); }
+  });
+  async function fetchRest(url, init = {}) {
+    if (api.restFailure) return respond(api.restFailure, { message: 'injected failure' });
+    const parts = new URL(url);
+    const auth = (init.headers && (init.headers.Authorization || init.headers.authorization)) || '';
+    const token = auth.replace(/^Bearer /, '');
+    const uid = token.startsWith('fake.') ? token.split('.')[1] : null;
+    const owner = [...users.values()].find((u) => u.id === uid);
+    if (!owner) return respond(401, { message: 'JWT expired' });
+    requests.push({ op: 'rest', method: init.method || 'GET', path: parts.pathname, query: parts.search });
+    if ((init.method || 'GET') === 'GET') {
+      const wanted = (parts.searchParams.get('user_id') || '').replace('eq.', '');
+      if (wanted !== uid || !workspaces.has(uid)) return respond(200, []);
+      return respond(200, [{ data: workspaces.get(uid) }]);
+    }
+    const body = JSON.parse(init.body || '{}');
+    if (body.user_id !== uid) return respond(403, { message: 'new row violates row-level security policy' });
+    workspaces.set(uid, body.data);
+    return respond(201, undefined);
+  }
+
   const api = {
     auth,
     functions,
+    fetch: fetchRest,
+    workspaces,
     mailbox,
     requests,
     users,

@@ -235,7 +235,7 @@ def style_figure(fig: go.Figure, height: int) -> go.Figure:
 
 
 # =============================================================================
-# Delivery Center (demo inbox) - only ever shows the signed-in / pending user's own mail
+# Authentication screens (Supabase accounts and e-mailed codes)
 # =============================================================================
 
 def password_meter(password: str) -> None:

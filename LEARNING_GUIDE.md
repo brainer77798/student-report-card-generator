@@ -98,20 +98,18 @@ decode the symbol back to its text. A checksum like this shows that a printed ca
 signature.
 
 
-## 6. Sending Verification Codes by Email (and being honest about it)
+## 6. Sending Verification Codes by Email
 
-A browser app has no mail server of its own, so a verification code can only reach a real inbox through a provider.
+There is no demo mode and no local account. Every account is a Supabase Auth account, and **Supabase sends the
+six-digit codes** (sign-up confirmation and password recovery) through the project's e-mail settings: its SMTP server
+or a custom SMTP provider such as Resend. The app never sends e-mail itself and never shows a code on screen.
 
-### Web app (`js/emailService.js`)
-1. **EmailJS REST API:** a client-side `POST` to `https://api.emailjs.com/api/v1.0/email/send` with a service ID, template ID and public key. It is the one provider browsers may call directly (it sends CORS headers).
-2. **Demo mode:** no provider configured. **No email is sent**; the code is shown on screen and logged in the in-app *Delivery Center*.
+- **Web app and Streamlit edition:** the same project, the same templates (`SUPABASE_EMAIL_TEMPLATES.md`), the same
+  codes. The app asks for the code and Supabase checks it.
+- **Why the app cannot send mail itself:** a browser cannot call e-mail providers such as Resend (they send no CORS
+  headers), and a secret key or SMTP password must never be in the page. Supabase keeps those on its side.
 
-Resend, SendGrid and similar APIs do **not** send CORS headers, so a web page can never call them. They need a server, which is why the Streamlit edition supports them.
-
-Every send returns an honest result (`mode: 'live' | 'demo' | 'failed'`, plus the provider's reason when it failed) and the UI shows exactly that. A code that really went out by email is hidden from the screen and not stored in the browser.
-
-### Streamlit edition (`app_backend.py`)
-**SMTP** (Gmail app password, Outlook, any mail server), **Resend** (needs a verified domain to reach other people) and **EmailJS** (non-browser API access must be enabled). Credentials come from Streamlit secrets or environment variables; the admin page has a *Send test email* button that shows the provider's real response.
+Setup is in `SUPABASE_SETUP.md`.
 
 ---
 

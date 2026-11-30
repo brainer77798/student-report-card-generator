@@ -138,17 +138,25 @@ class TestGradeCalculator(unittest.TestCase):
         with mock.patch("builtins.input", return_value=""):
             self.assertEqual(prompt_positive_number("n: ", default_val=3, min_limit=1), 3.0)
 
-    def test_demo_survives_a_console_that_cannot_encode_the_glyphs(self):
-        """Regression: --demo crashed with UnicodeEncodeError on Windows (cp1252) when output was piped."""
+    def test_report_survives_a_console_that_cannot_encode_the_glyphs(self):
+        """Regression: the report crashed with UnicodeEncodeError on Windows (cp1252) when output was piped."""
         env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+        answers = b"Test Student\n2026-001\nGrade 11\nApex\n1\nMaths\n100\n1\n85\n"
         proc = subprocess.run(
-            [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "grade_generator.py"), "--demo"],
+            [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "grade_generator.py")],
+            input=answers,
             capture_output=True,
             env=env,
             timeout=60,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
-        self.assertIn(b"CLASSROOM COHORT SUMMARY", proc.stdout)
+        self.assertIn(b"Overall Percentage", proc.stdout)
+
+    def test_the_sample_classroom_is_gone(self):
+        proc = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "grade_generator.py"), "--demo"],
+                              capture_output=True, timeout=60)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn(b"sample classroom has been removed", proc.stdout)
 
 
 if __name__ == "__main__":

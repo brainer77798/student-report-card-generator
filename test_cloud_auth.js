@@ -10,12 +10,11 @@
 const assert = require('assert');
 const createFakeSupabase = require('./fake-supabase.js');
 
-global.AuthManager = require('./js/auth.js');
 global.StorageManager = require('./js/storage.js');
 global.CloudAuth = require('./js/cloud-auth.js');
 global.Account = require('./js/account.js');
 
-const { AuthManager, StorageManager, CloudAuth, Account } = global;
+const { StorageManager, CloudAuth, Account } = global;
 const config = { url: 'https://demo-project.supabase.co', publishableKey: 'sb_publishable_test_key' };
 
 function connect(api = createFakeSupabase(), extra = {}) {
@@ -44,7 +43,6 @@ function makeStore() {
   };
 }
 
-AuthManager.configure({ resendCooldownMs: 0 });
 
 (async () => {
   // ---------------------------------------------------------------- not configured
@@ -280,68 +278,28 @@ AuthManager.configure({ resendCooldownMs: 0 });
     console.log('✓ Account actions: password changes and deletion re-check the current password; deletion goes through the server function.');
   }
 
-  // ---------------------------------------------------------------- legacy accounts: sign-in, reset, upgrade
+  // ---------------------------------------------------------------- no demo accounts, no local accounts
   {
     const api = connect(createFakeSupabase({ resendIntervalMs: 0 }));
-    const local = await Account.signIn('teacher@apex.edu', 'Password123!', true);
-    assert.strictEqual(local.success, true);
-    assert.strictEqual(local.mode, Account.LOCAL, 'a local account signs in locally');
-    StorageManager.saveUserDataForAccount(local.user, { classData: { id: 'c1', name: 'Legacy Class', students: [] }, tasks: [{ id: 't1', title: 'Keep me' }] });
+    // the old demo address and password are not accounts any more: nobody is signed in with them
+    const attempt = await Account.signIn('teacher@apex.edu', 'Password123!', true);
+    assert.strictEqual(attempt.success, false);
+    assert.strictEqual(attempt.mode, Account.CLOUD, 'every sign-in goes to the cloud account');
+    assert.strictEqual(api.requests.filter((r) => r.op === 'signInWithPassword').length, 1, 'and the cloud decides');
+    assert.strictEqual(typeof AuthManager, 'undefined', 'the local account module is gone');
+    assert.strictEqual(typeof EmailService, 'undefined', 'there is no e-mail gateway in the browser');
 
-    const wrong = await Account.signIn('teacher@apex.edu', 'Not-The-Pass-9', true);
-    assert.strictEqual(wrong.success, false);
-    assert.strictEqual(wrong.mode, Account.LOCAL, 'a wrong password never falls through to the cloud');
-
-    const badUpgrade = await Account.upgradeLocal({ email: 'teacher@apex.edu', password: 'Not-The-Pass-9' });
-    assert.strictEqual(badUpgrade.success, false);
-    assert.strictEqual(api.requests.filter((r) => r.op === 'signUp').length, 0, 'a wrong password creates nothing in the cloud');
-
-    const up = await Account.upgradeLocal({ email: 'teacher@apex.edu', password: 'Password123!' });
-    assert.strictEqual(up.success, true);
-    assert.strictEqual(up.needsCode, true);
-    assert.strictEqual(AuthManager.findLocalAccount('teacher@apex.edu').migratedTo, undefined, 'nothing is marked before the copy is checked');
-
-    const done = await Account.verifySignupCode({ email: 'teacher@apex.edu', code: lastCode(api, 'teacher@apex.edu', 'signup'), upgrade: true });
-    assert.strictEqual(done.success, true);
-    assert.strictEqual(done.upgraded, true);
-    const marked = AuthManager.findLocalAccount('teacher@apex.edu');
-    assert.strictEqual(marked.migratedTo, done.user.userId, 'the local record points to the cloud account');
-    assert.ok(marked.passwordHash, 'the local record is kept as a backup');
-    assert.strictEqual(AuthManager.getCurrentUser(), null, 'the local session ends after the upgrade');
-    const moved = StorageManager.loadUserDataForAccount(done.user);
-    assert.strictEqual(moved.classData.name, 'Legacy Class', 'the gradebook is in the cloud account');
-    assert.strictEqual(moved.tasks[0].title, 'Keep me');
-
-    const legacyAgain = await AuthManager.signIn('teacher@apex.edu', 'Password123!', true);
-    assert.strictEqual(legacyAgain.success, false);
-    assert.strictEqual(legacyAgain.migrated, true, 'the migrated local record cannot be used for local sign-in');
-    assert.strictEqual(Account.isUpgradable('teacher@apex.edu'), false);
-
-    const cloudIn = await Account.signIn('teacher@apex.edu', 'Password123!', true);
-    assert.strictEqual(cloudIn.success, true);
-    assert.strictEqual(cloudIn.mode, Account.CLOUD, 'after the upgrade the same e-mail signs in to the cloud account');
-
-    const dup = await Account.signUp({ name: 'Imposter', email: 'teacher@apex.edu', password: 'Another-Pass-1' });
-    assert.strictEqual(dup.success, false);
-    assert.strictEqual(dup.localExists, true, 'an address with an account cannot be registered again');
-
-    const removed = await Account.deleteCloudAccount({ password: 'Password123!', user: cloudIn.user });
-    assert.strictEqual(removed.success, true);
-    assert.strictEqual(StorageManager.loadUserDataForAccount(cloudIn.user).classData.name === 'Legacy Class', false, 'deleting the cloud account removes its gradebook');
-
+    // a new account is a cloud account and is confirmed with the e-mailed code
     const fresh = await Account.signUp({ name: 'New Person', email: 'new.person@school.edu', password: 'Fresh-Pass-1', role: 'faculty', institution: 'Apex' });
     assert.strictEqual(fresh.success, true);
-    assert.strictEqual(fresh.mode, Account.CLOUD, 'new accounts are cloud accounts');
+    assert.strictEqual(fresh.mode, Account.CLOUD);
     assert.strictEqual(fresh.needsCode, true);
-
-    const legacyReset = await Account.requestReset('student@apex.edu');
-    assert.strictEqual(legacyReset.success, true);
-    assert.strictEqual(legacyReset.mode, Account.LOCAL, 'a local account resets with the local code');
-    const cloudReset = await Account.requestReset('unknown@school.edu');
-    assert.strictEqual(cloudReset.success, true);
-    assert.strictEqual(cloudReset.mode, Account.CLOUD);
-    assert.strictEqual(cloudReset.message, CloudAuth.GENERIC_RESET_MESSAGE);
-    console.log('✓ Legacy accounts: sign-in and reset stay local; the upgrade checks the password, copies and checks the gradebook, and keeps a backup.');
+    assert.strictEqual(fresh.user, null, 'not signed in until the code is confirmed');
+    const code = lastCode(api, 'new.person@school.edu', 'signup');
+    const confirmed = await Account.verifySignupCode({ email: 'new.person@school.edu', code });
+    assert.strictEqual(confirmed.success, true);
+    assert.strictEqual(confirmed.user.email, 'new.person@school.edu');
+    console.log('✓ No demo or local accounts: the old demo login is refused and every account is a cloud account.');
   }
 
   // ---------------------------------------------------------------- a new account starts from scratch
@@ -350,9 +308,11 @@ AuthManager.configure({ resendCooldownMs: 0 });
     assert.strictEqual(brandNew.classData.students.length, 0, 'no students, marks or GPA for a new account');
     assert.strictEqual(brandNew.tasks.length, 0, 'no demo tasks for a new account');
     assert.strictEqual(brandNew.classData.teacherName, 'Blank Teacher');
-    const demo = StorageManager.loadUserDataForAccount({ id: 'usr_teacher_01', email: 'teacher@apex.edu', role: 'faculty', name: 'Prof', institution: 'Apex' });
-    assert.ok(demo.classData.students.length > 0, 'the named demo account keeps its demo class');
-    console.log('✓ New accounts start blank; only the named demo accounts get demo data.');
+    const sameAsNew = StorageManager.loadUserDataForAccount({ id: 'usr_teacher_01', email: 'teacher@apex.edu', role: 'faculty', name: 'Prof', institution: 'Apex' });
+    assert.strictEqual(sameAsNew.classData.students.length, 0, 'no account, including the old demo address, is seeded with sample students');
+    assert.strictEqual(StorageManager.loadUserDataForAccount(null).tasks.length, 0, 'without an account nothing is loaded');
+    assert.strictEqual(StorageManager.saveUserDataForAccount(null, { classData: {} }), false, 'without an account nothing is saved');
+    console.log('✓ New accounts start blank; no sample data is seeded anywhere.');
   }
 
   console.log('\nAll cloud account suites passed.');
