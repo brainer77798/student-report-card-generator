@@ -220,7 +220,11 @@ function createFakeSupabase(options = {}) {
     clone() { return respond(status, body); }
   });
   async function fetchRest(url, init = {}) {
-    if (api.restFailure) return respond(api.restFailure, { message: 'injected failure' });
+    // api.restFailure: a status code, or { status, body } for the exact answer the database gives
+    if (api.restFailure) {
+      const injected = typeof api.restFailure === 'number' ? { status: api.restFailure, body: { message: 'injected failure' } } : api.restFailure;
+      return respond(injected.status, injected.body);
+    }
     const parts = new URL(url);
     const auth = (init.headers && (init.headers.Authorization || init.headers.authorization)) || '';
     const token = auth.replace(/^Bearer /, '');

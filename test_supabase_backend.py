@@ -186,7 +186,11 @@ class FakeSupabase:
         self.workspaces.pop(user["id"], None)  # the cascade in schema.sql
         return FakeResponse(200, {"success": True})
 
+    workspace_failure = None  # tests: (status, body) returned for every workspace call, as the database would answer
+
     def _workspace(self, method, headers, body, params):
+        if self.workspace_failure:
+            return FakeResponse(*self.workspace_failure)
         user = self.user_for(headers.get("Authorization", "").replace("Bearer ", ""))
         if not user:
             return FakeResponse(401, {"message": "JWT expired"})
@@ -247,6 +251,12 @@ class TestErrorMessages(unittest.TestCase):
         err = sb.describe_error(404, {"code": "PGRST205", "message": "Could not find the table 'public.workspaces'"}, "fallback")
         self.assertIn("schema.sql", err.message)
         self.assertEqual(err.code, "schema_missing")
+
+    def test_a_missing_grant_says_which_migration_to_run(self):
+        err = sb.describe_error(403, {"code": "42501", "message": "permission denied for table workspaces"}, "fallback")
+        self.assertIn("20261205000000_workspace_grants.sql", err.message)
+        self.assertNotIn("schema.sql", err.message, "a permission problem is not a missing table")
+        self.assertEqual(err.code, "grants_missing")
 
     def test_unknown_errors_never_show_the_provider_text(self):
         err = sb.describe_error(500, {"msg": "internal stack trace at line 42"}, "Something went wrong. Please try again.")
@@ -410,6 +420,17 @@ class TestAccountActions(unittest.TestCase):
 
 
 class TestWorkspaces(unittest.TestCase):
+    def test_a_refused_save_says_why_and_writes_nothing(self):
+        fake = FakeSupabase()
+        client, _ = make_client(fake)
+        fake.users["ada@school.edu"] = {"id": "u1", "email": "ada@school.edu", "password": "Summer2026", "confirmed": True, "metadata": {}}
+        ada = client.sign_in("ada@school.edu", "Summer2026")
+        fake.workspace_failure = (403, {"code": "42501", "message": "permission denied for table workspaces"})
+        with self.assertRaisesRegex(sb.CloudError, "workspace_grants"):
+            client.save_workspace(ada, {"classData": {"students": [{"name": "Pat"}]}})
+        fake.workspace_failure = None
+        self.assertIsNone(client.load_workspace(ada), "a refused save leaves nothing behind")
+
     def test_a_new_account_starts_blank_and_saves_are_private(self):
         fake = FakeSupabase()
         client, _ = make_client(fake)

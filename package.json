@@ -15,7 +15,7 @@
     "cli": "node scripts/run-python.js grade_generator.py",
     "vendor:supabase": "node scripts/vendor-supabase.js",
     "setup:cloud": "node scripts/setup-cloud.js",
-    "test:db": "node test_school_schema.js",
+    "test:db": "node test_school_schema.js && node test_workspace_schema.js",
     "sync:email-lists": "node scripts/sync-email-lists.js",
     "verify": "node verify/cli.js"
   },

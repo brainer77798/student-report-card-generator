@@ -34,3 +34,9 @@ $$;
 drop trigger if exists workspaces_touch on public.workspaces;
 create trigger workspaces_touch before update on public.workspaces
   for each row execute function public.touch_workspace();
+
+-- The signed-in role may read and save its own row (upsert needs select, insert and update).
+-- Without these grants every save fails with "permission denied for table workspaces".
+grant usage on schema public to authenticated;
+grant select, insert, update on public.workspaces to authenticated;
+revoke all on public.workspaces from anon;

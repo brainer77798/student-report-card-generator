@@ -293,6 +293,30 @@ function makeStore() {
     assert.strictEqual((await CloudAuth.changePassword({ currentPassword: 'Owner-Pass-1', newPassword: 'Owner-Pass-2' })).success, true);
     assert.strictEqual((await CloudAuth.login({ email: 'owner@school.edu', password: 'Owner-Pass-2' })).success, true);
 
+    // a save the database refuses says why, and the reason is the grants, not a missing table
+    {
+      const saver = connect();
+      saver.seedUser('saver@school.edu', 'Saver-Pass-1');
+      await CloudAuth.login({ email: 'saver@school.edu', password: 'Saver-Pass-1' });
+      const realFetch = global.fetch;
+      global.fetch = saver.fetch;
+      try {
+        saver.restFailure = { status: 403, body: { code: '42501', message: 'permission denied for table workspaces' } };
+        await assert.rejects(CloudAuth.saveWorkspace({ classData: { students: [] } }), /database permissions for the workspaces table are missing[\s\S]*20261205000000_workspace_grants\.sql/);
+        saver.restFailure = { status: 404, body: { code: 'PGRST205', message: "Could not find the table 'public.workspaces' in the schema cache" } };
+        await assert.rejects(CloudAuth.saveWorkspace({ classData: { students: [] } }), /workspaces table is not set up yet/);
+        saver.restFailure = { status: 500, body: { message: 'internal stack trace at line 42' } };
+        await assert.rejects(CloudAuth.saveWorkspace({ classData: { students: [] } }), (err) => /could not be loaded or saved/.test(err.message) && !/stack trace/.test(err.message));
+        saver.restFailure = 0;
+        await CloudAuth.saveWorkspace({ classData: { students: [] } });
+        assert.ok(saver.workspaces.size === 1, 'once the database accepts the save, the workspace is stored');
+      } finally {
+        global.fetch = realFetch;
+      }
+      connect(api); // back to this section's project: the owner's session lives there
+      console.log('✓ Workspace saves: a missing grant, a missing table and other failures each get their own plain message.');
+    }
+
     assert.match((await CloudAuth.deleteAccount({ password: '' })).error, /Enter your password/);
     assert.match((await CloudAuth.deleteAccount({ password: 'Owner-Pass-1' })).error, /current password is incorrect/);
     assert.strictEqual(api.users.has('owner@school.edu'), true, 'a wrong password deletes nothing');

@@ -104,6 +104,10 @@ def describe_error(status: int, body: Any, fallback: str) -> CloudError:
         seconds = int(match.group(1)) if match else RESEND_COOLDOWN_SECONDS
         return CloudError(f"Too many requests. Please wait {seconds} seconds before trying again.", code="rate_limited",
                           rate_limited=True, retry_after=seconds)
+    if re.search(r"permission denied|42501", combined, re.I):
+        return CloudError("Your workspace could not be saved: the database permissions for the workspaces table are missing. "
+                          "Run supabase/migrations/20261205000000_workspace_grants.sql in the Supabase SQL Editor (see SUPABASE_SETUP.md).",
+                          code="grants_missing")
     if re.search(r"relation .* does not exist|PGRST205|42P01", combined, re.I):
         return CloudError("The workspaces table is not set up yet. Run supabase/schema.sql once in the Supabase SQL Editor (see SUPABASE_SETUP.md).",
                           code="schema_missing")

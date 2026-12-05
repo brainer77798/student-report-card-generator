@@ -411,12 +411,24 @@ const CloudAuth = (() => {
       throw new Error("Network problem: your workspace could not be reached. Check your connection; your work is kept on screen.");
     }
     if (!response.ok) {
-      if (response.status === 404 || /workspaces/.test(await response.clone().text().catch(() => ""))) {
-        throw new Error("The workspaces table is not set up yet. Run supabase/schema.sql once in the Supabase SQL Editor (see SUPABASE_SETUP.md).");
-      }
-      throw new Error("Your changes could not be saved. Please try again.");
+      const text = await response.clone().text().catch(() => "");
+      throw new Error(workspaceProblem(response.status, text));
     }
     return response;
+  }
+
+  /** Says what the database answered, in plain words: missing grants, a missing table, a session, or something else. */
+  function workspaceProblem(status, text) {
+    if (/42501|permission denied/i.test(text)) {
+      return "Your workspace could not be saved: the database permissions for the workspaces table are missing. Run supabase/migrations/20261205000000_workspace_grants.sql in the Supabase SQL Editor (see SUPABASE_SETUP.md).";
+    }
+    if (status === 404 || /PGRST205|42P01|does not exist/i.test(text)) {
+      return "The workspaces table is not set up yet. Run supabase/schema.sql once in the Supabase SQL Editor (see SUPABASE_SETUP.md).";
+    }
+    if (status === 401 || /JWT expired|invalid JWT/i.test(text)) {
+      return "Your session has ended. Please sign in again.";
+    }
+    return "The workspace could not be loaded or saved. Please try again; your work is kept on screen.";
   }
 
   // ------------------------------------------------------------------ sign-up and sign-in
