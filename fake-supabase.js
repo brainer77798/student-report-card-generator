@@ -2,21 +2,21 @@
  * An in-memory stand-in for the parts of the Supabase JavaScript client that Apex Grade Studio uses.
  *
  * It follows the rules of Supabase Auth that the app depends on, so the tests exercise the app's real decisions:
- * - e-mail one-time codes (sign-up and recovery), single use, with an expiry, delivered only to `mailbox`
+ * - e-mailed links (sign-up and recovery): a token_hash, single use, with an expiry, delivered only to `mailbox`
  * - unconfirmed accounts cannot sign in ("Email not confirmed")
  * - an existing confirmed address gets the same answer as a new one on sign-up and on password reset
  * - password changes need a session, and a new password must differ from the old one
  * - rate limits (429 with "For security purposes..."), network failures (TypeError: Failed to fetch)
  * - the `delete-account` Edge Function removes the caller's own user only
  *
- * It sends nothing over the network. The tests read codes from `mailbox`, the way a person reads their inbox.
+ * It sends nothing over the network. The tests read the links from `mailbox`, the way a person reads their inbox.
  */
 function createFakeSupabase(options = {}) {
   const clock = options.now || (() => Date.now());
   const users = new Map();      // normalised e-mail -> user record
-  const codes = new Map();      // normalised e-mail -> { code, type, expiresAt, used }
+  const links = new Map();      // token_hash -> { email, type, expiresAt, used }: the links Supabase e-mails
   const throttles = new Map();  // normalised e-mail -> time before which no new code is sent
-  const mailbox = [];           // { to, type, token }: what Supabase would e-mail
+  const mailbox = [];           // { to, type, token }: what Supabase would e-mail (token is the link's token_hash)
   const requests = [];          // every API call, for assertions
   const workspaces = new Map(); // user id -> saved workspace (private to its owner, like row-level security)
   const listeners = [];
@@ -51,11 +51,12 @@ function createFakeSupabase(options = {}) {
     };
   }
 
-  // Every code sent starts the provider's interval, so the first request already counts towards the next one
+  // Every link sent starts the provider's interval, so the first request already counts towards the next one
   function issue(email, type) {
-    const entry = { code: String(100000 + Math.floor(Math.random() * 900000)), type, expiresAt: clock() + (options.otpLifetimeMs || 3600 * 1000), used: false };
-    codes.set(email, entry);
-    mailbox.push({ to: email, type, token: entry.code });
+    const token = Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+    const entry = { email, type, expiresAt: clock() + (options.linkLifetimeMs || 3600 * 1000), used: false };
+    links.set(token, entry);
+    mailbox.push({ to: email, type, token });
     throttles.set(email, clock() + (options.resendIntervalMs === undefined ? 60 * 1000 : options.resendIntervalMs));
     return entry;
   }
@@ -102,19 +103,20 @@ function createFakeSupabase(options = {}) {
       return { data: { user: publicUser(u), session: null }, error: null };
     },
 
-    async verifyOtp({ email, token, type } = {}) {
+    // Verifies the token_hash from the e-mailed link: type 'email' confirms a sign-up, 'recovery' starts a reset
+    async verifyOtp({ token_hash, type } = {}) {
       offline();
-      const e = lower(email);
-      requests.push({ op: 'verifyOtp', email: e, type });
-      const entry = codes.get(e);
-      const valid = !!entry && !entry.used && entry.type === type && entry.code === String(token || '') && clock() <= entry.expiresAt;
+      requests.push({ op: 'verifyOtp', type });
+      const entry = links.get(String(token_hash || ''));
+      const wanted = { email: 'signup', recovery: 'recovery' }[type];
+      const valid = !!entry && !entry.used && entry.type === wanted && clock() <= entry.expiresAt;
       if (!valid) {
         return { data: { user: null, session: null }, error: failure('Token has expired or is invalid', 403, 'otp_expired') };
       }
       entry.used = true;
-      const u = users.get(e);
+      const u = users.get(entry.email);
       if (!u) return { data: { user: null, session: null }, error: failure('Token has expired or is invalid', 403, 'otp_expired') };
-      if (type === 'signup') u.confirmed = true;
+      if (entry.type === 'signup') u.confirmed = true;
       session = makeSession(u);
       emit('SIGNED_IN');
       return { data: { user: publicUser(u), session }, error: null };
@@ -245,17 +247,18 @@ function createFakeSupabase(options = {}) {
     mailbox,
     requests,
     users,
-    codes,
+    links,
     /** Test helper: an account that already exists (confirmed unless `confirmed` is false). */
     seedUser(email, password, metadata = {}, confirmed = true) {
       const e = lower(email);
       users.set(e, { id: `cu_${nextId++}`, email: e, password, metadata, createdAt: new Date(clock()).toISOString(), confirmed, identities: [{ provider: 'email' }] });
       return users.get(e);
     },
-    /** Test helper: makes every pending code for this address expired. */
-    expireCodes(email) {
-      const entry = codes.get(lower(email));
-      if (entry) entry.expiresAt = 0;
+    /** Test helper: makes every pending link for this address expired. */
+    expireLinks(email) {
+      for (const entry of links.values()) {
+        if (entry.email === lower(email)) entry.expiresAt = 0;
+      }
     },
     currentSession: () => session
   };

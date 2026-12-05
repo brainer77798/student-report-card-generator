@@ -98,14 +98,16 @@ decode the symbol back to its text. A checksum like this shows that a printed ca
 signature.
 
 
-## 6. Sending Verification Codes by Email
+## 6. Sending Confirmation and Reset Links by Email
 
 There is no demo mode and no local account. Every account is a Supabase Auth account, and **Supabase sends the
-six-digit codes** (sign-up confirmation and password recovery) through the project's e-mail settings: its SMTP server
-or a custom SMTP provider such as Resend. The app never sends e-mail itself and never shows a code on screen.
+e-mails** (sign-up confirmation and password recovery) through the project's e-mail settings: its SMTP server or a
+custom SMTP provider such as Resend. Each e-mail carries a one-time link to the site, not a code. The app never sends
+e-mail itself.
 
-- **Web app and Streamlit edition:** the same project, the same templates (`SUPABASE_EMAIL_TEMPLATES.md`), the same
-  codes. The app asks for the code and Supabase checks it.
+- **Web app and Streamlit edition:** the same project and the same templates (`SUPABASE_EMAIL_TEMPLATES.md`). The
+  link carries a `token_hash` and a `type`; the app exchanges it with Supabase (`verifyOtp`) and clears it from the
+  address bar.
 - **Why the app cannot send mail itself:** a browser cannot call e-mail providers such as Resend (they send no CORS
   headers), and a secret key or SMTP password must never be in the page. Supabase keeps those on its side.
 

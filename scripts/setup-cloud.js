@@ -117,8 +117,8 @@ function main() {
   }
 
   console.log(`\n✓ Cloud setup finished${DRY_RUN ? ' (dry run)' : ''}.`);
-  console.log('  Next: create an account with your own e-mail address in the app, and check the inbox for the six-digit code.');
-  console.log('  Full checklist: SUPABASE_SETUP.md, section "Make e-mail verification real".');
+  console.log('  Next: create an account with your own e-mail address in the app, and open the confirmation link in the e-mail.');
+  console.log('  Full checklist: SUPABASE_SETUP.md, section "Quick start: make the e-mails real".');
 }
 
 main();

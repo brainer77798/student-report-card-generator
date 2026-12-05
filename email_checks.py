@@ -58,7 +58,7 @@ def check_email(value: str) -> EmailCheck:
     if disposable:
         return EmailCheck(
             False, email, "disposable_domain",
-            "Please use a permanent email address. Temporary (disposable) addresses cannot reliably receive your verification code.",
+            "Please use a permanent email address. Temporary (disposable) addresses cannot reliably receive your confirmation link.",
             local in ROLE, True,
         )
     return EmailCheck(True, email, None, "", local in ROLE, False)

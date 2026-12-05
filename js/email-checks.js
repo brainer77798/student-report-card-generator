@@ -35,7 +35,7 @@ const EmailChecks = (() => {
     }
     if (disposable) {
       return { ok: false, email, reason: 'disposable_domain', disposable: true, role: ROLE.has(local),
-        message: 'Please use a permanent email address. Temporary (disposable) addresses cannot reliably receive your verification code.' };
+        message: 'Please use a permanent email address. Temporary (disposable) addresses cannot reliably receive your confirmation link.' };
     }
     return { ok: true, email, reason: null, message: '', disposable: false, role: ROLE.has(local) };
   }

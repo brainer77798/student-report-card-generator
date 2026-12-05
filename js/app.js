@@ -107,19 +107,15 @@ document.addEventListener('DOMContentLoaded', () => {
   const signinForm = document.getElementById('signin-form');
   const signupForm = document.getElementById('signup-form');
   const forgotForm = document.getElementById('forgot-form');
-  const otpForm = document.getElementById('otp-form');
   const resetPasswordForm = document.getElementById('reset-password-form');
   const linkForgotPassword = document.getElementById('link-forgot-password');
-  const otpCodeHint = document.getElementById('otp-code-hint');
   const otpInstructionText = document.getElementById('otp-instruction-text');
-  const otpHintLabel = document.getElementById('otp-hint-label');
   const btnResendOtp = document.getElementById('btn-resend-otp');
   const signupPwFill = document.getElementById('signup-pw-fill');
   const signupPwLabel = document.getElementById('signup-pw-label');
   const signupPasswordInput = document.getElementById('signup-password');
   const signupRoleSelect = document.getElementById('signup-role');
   const signupRollGroup = document.getElementById('signup-roll-group');
-  const otpBoxes = document.querySelectorAll('.otp-box');
   const btnOtpChangeEmail = document.getElementById('btn-otp-change-email');
   const cloudConfigBanner = document.getElementById('cloud-config-banner');
   const changePasswordForm = document.getElementById('change-password-form');
@@ -362,40 +358,6 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     });
 
-    // OTP 6-box input: typing auto-advances; pasting (or one-time-code autofill) a whole code fills every box
-    function fillOtpBoxes(startIndex, rawDigits) {
-      const digits = String(rawDigits || '').replace(/[^0-9]/g, '');
-      if (!digits) return;
-      for (let i = 0; i < digits.length && startIndex + i < otpBoxes.length; i++) {
-        otpBoxes[startIndex + i].value = digits[i];
-      }
-      otpBoxes[Math.min(startIndex + digits.length, otpBoxes.length - 1)].focus();
-    }
-
-    otpBoxes.forEach((box, index) => {
-      box.removeAttribute('maxlength'); // a 1-character limit would cut a pasted / autofilled code down to one digit
-      box.setAttribute('aria-label', `Digit ${index + 1} of ${otpBoxes.length}`);
-      box.addEventListener('input', (e) => {
-        const digits = e.target.value.replace(/[^0-9]/g, '');
-        // typing into an already filled box yields e.g. "52": keep only the newly typed character
-        const picked = e.inputType === 'insertText' ? digits.slice(-1) : digits;
-        e.target.value = '';
-        fillOtpBoxes(index, picked);
-      });
-
-      box.addEventListener('paste', (e) => {
-        e.preventDefault();
-        const pasted = ((e.clipboardData || window.clipboardData).getData('text') || '').replace(/[^0-9]/g, '');
-        fillOtpBoxes(pasted.length >= otpBoxes.length ? 0 : index, pasted);
-      });
-
-      box.addEventListener('keydown', (e) => {
-        if (e.key === 'Backspace' && !e.target.value && index > 0) {
-          otpBoxes[index - 1].focus();
-        }
-      });
-    });
-
     // ---- shared helpers for the sign-in, sign-up, recovery and account screens -----------------------
     // While a request runs, the button says what is happening and cannot be pressed twice.
     function busy(button, label) {
@@ -406,13 +368,10 @@ document.addEventListener('DOMContentLoaded', () => {
       return () => { button.textContent = original; button.disabled = false; };
     }
 
-    // Cloud codes are never shown on screen: they arrive by e-mail (the demo box stays hidden).
-    function showCloudOtpScreen(email, message) {
+    // The sign-up and reset screens wait for the e-mailed link. Nothing is typed in: the link opens the account.
+    function showLinkScreen(message) {
       switchAuthSubpanel('auth-sub-otp');
-      if (otpInstructionText) {
-        otpInstructionText.textContent = `${message || ''} Enter the ${otpBoxes.length}-digit code sent to ${email}.`.trim();
-      }
-      if (otpCodeHint) otpCodeHint.textContent = '------';
+      if (otpInstructionText) otpInstructionText.textContent = message;
       if (btnOtpChangeEmail) btnOtpChangeEmail.style.display = '';
       startResendCooldown(CloudAuth.RESEND_COOLDOWN_SECONDS);
     }
@@ -440,9 +399,9 @@ document.addEventListener('DOMContentLoaded', () => {
         done();
       }
       if (!res.success) {
-        if (res.needsCode) {
+        if (res.needsConfirmation) {
           state.otp = { kind: 'signup', mode: MODE_CLOUD, email: res.email };
-          showCloudOtpScreen(res.email, 'Your email address is not verified yet.');
+          showLinkScreen(`Your email address is not confirmed yet. We've sent a confirmation link to ${res.email}. Open it to finish signing in. The link works once and expires after one hour.`);
           return;
         }
         showAuthAlert(res.error, 'danger');
@@ -452,7 +411,7 @@ document.addEventListener('DOMContentLoaded', () => {
       handleSignInSuccess(res.user);
     });
 
-    // Create Account: always a cloud account (Supabase). The e-mailed code confirms the address.
+    // Create Account: always a cloud account (Supabase). The e-mailed link confirms the address.
     signupForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const name = document.getElementById('signup-name').value;
@@ -484,14 +443,14 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
       state.otp = { kind: 'signup', mode: MODE_CLOUD, email: res.email };
-      showCloudOtpScreen(res.email, res.message);
+      showLinkScreen(res.message);
     });
 
     // Password recovery, step 1: the same generic answer for every address
     forgotForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const email = document.getElementById('forgot-email').value;
-      const done = busy(document.getElementById('forgot-submit-btn'), 'Sending code...');
+      const done = busy(document.getElementById('forgot-submit-btn'), 'Sending link...');
       let res;
       try {
         res = await Account.requestReset(email);
@@ -502,73 +461,33 @@ document.addEventListener('DOMContentLoaded', () => {
         showAuthAlert(res.error, 'danger');
         return;
       }
-      state.otp = { kind: 'reset', mode: res.mode, email: res.email, verified: false, code: '' };
-      showCloudOtpScreen(res.email, res.message);
+      state.otp = { kind: 'reset', mode: res.mode, email: res.email, verified: false };
+      showLinkScreen(res.message);
     });
 
-    // Step 2: check the code (sign-up, upgrade, legacy verification or password recovery)
-    otpForm?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const flow = state.otp;
-      if (!flow) {
-        showAuthAlert('This code request has ended. Please start again.', 'danger');
-        return;
-      }
-      const entered = Array.from(otpBoxes, (box) => box.value.trim()).join('');
-      if (entered.length !== otpBoxes.length) {
-        showAuthAlert(`Please enter all ${otpBoxes.length} digits of your code.`, 'danger');
-        return;
-      }
-      const done = busy(otpForm.querySelector('button[type="submit"]'), 'Verifying...');
-      try {
-        if (flow.kind === 'signup' || flow.kind === 'upgrade') {
-          const res = await Account.verifySignupCode({ email: flow.email, code: entered, upgrade: flow.kind === 'upgrade' });
-          if (!res.success) {
-            showAuthAlert(res.error, 'danger');
-            return;
-          }
-          state.otp = null;
-          showToast(res.upgraded ? `☁️ ${res.message}` : '✓ Email verified. Welcome!');
-          handleSignInSuccess(res.user);
-          return;
-        }
-        if (flow.kind === 'reset') {
-          const check = await Account.verifyResetCode({ mode: flow.mode, email: flow.email, code: entered });
-          if (!check.success) {
-            showAuthAlert(check.error, 'danger');
-            return;
-          }
-          flow.verified = true;
-          showResetStage();
-        }
-      } finally {
-        done();
-      }
-    });
-
-    // "Send a new code": the previous code stops working; cloud codes wait out Supabase's interval
+    // "Send a new link": the previous link stops working; Supabase waits out its interval between e-mails
     btnResendOtp?.addEventListener('click', async () => {
       const flow = state.otp;
       if (!flow) return;
       btnResendOtp.disabled = true;
       btnResendOtp.textContent = 'Sending...';
-      const res = flow.kind === 'signup' || flow.kind === 'upgrade'
-        ? await Account.resendSignupCode(flow.email)
+      const res = flow.kind === 'signup'
+        ? await Account.resendSignupLink(flow.email)
         : await Account.requestReset(flow.email);
       if (!res.success) {
         showAuthAlert(res.error, 'danger');
         startResendCooldown(res.retryAfter || 5);
         return;
       }
-      showCloudOtpScreen(flow.email, res.message);
-      showAuthAlert('A new code was sent. The previous code no longer works.', 'success');
+      showLinkScreen(res.message);
+      showAuthAlert('A new link was sent. The previous link no longer works.', 'success');
     });
 
     btnOtpChangeEmail?.addEventListener('click', () => {
       const flow = state.otp;
       state.otp = null;
-      if (flow && (flow.kind === 'signup' || flow.kind === 'upgrade')) {
-        switchAuthSubpanel(flow.kind === 'signup' ? 'auth-sub-signup' : 'auth-sub-upgrade');
+      if (flow && flow.kind === 'signup') {
+        switchAuthSubpanel('auth-sub-signup');
       } else {
         switchAuthSubpanel('auth-sub-forgot');
         const forgotEmailField = document.getElementById('forgot-email');
@@ -577,7 +496,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
 
-    // Password recovery, step 3: only reachable after a verified code in this tab
+    // Password recovery, step 2: only reachable after the reset link was confirmed in this tab
     resetNewPasswordInput?.addEventListener('input', (e) => {
       const evaluation = CloudAuth.evaluatePasswordStrength(e.target.value);
       if (resetPwFill && resetPwLabel) {
@@ -592,7 +511,7 @@ document.addEventListener('DOMContentLoaded', () => {
       e.preventDefault();
       const flow = state.otp;
       if (!flow || flow.kind !== 'reset' || !flow.verified) {
-        showAuthAlert('Please verify the code from your email first.', 'danger');
+        showAuthAlert('Please open the reset link from your email first.', 'danger');
         switchAuthSubpanel('auth-sub-forgot');
         return;
       }
@@ -605,7 +524,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const done = busy(document.getElementById('reset-submit-btn'), 'Updating password...');
       let res;
       try {
-        res = await Account.completeReset({ mode: flow.mode, email: flow.email, code: flow.code, password: newPw });
+        res = await Account.completeReset({ password: newPw });
       } finally {
         done();
       }
@@ -733,7 +652,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (event.type === 'signed-out' && state.currentUser && state.currentUser.provider === 'supabase') {
         signOutNow('You were signed out in another tab.');
       } else if (event.type === 'recovery' && event.email) {
-        state.otp = { kind: 'reset', mode: MODE_CLOUD, email: event.email, verified: true, code: '' };
+        state.otp = { kind: 'reset', mode: MODE_CLOUD, email: event.email, verified: true };
         openAuthModal('auth-sub-reset');
         showAuthAlert('Choose a new password to finish resetting your account.', 'success');
       }
@@ -777,12 +696,51 @@ document.addEventListener('DOMContentLoaded', () => {
     if (menuDeleteAccount) menuDeleteAccount.style.display = isCloud ? '' : 'none';
   }
 
+  // An e-mailed link (?token_hash=...&type=email or type=recovery) confirms an account, or opens the new-password
+  // step of a password reset. Each link works once and expires after an hour.
+  function handleEmailLink(link) {
+    if (link.kind === 'recovery') {
+      return Account.verifyResetLink({ tokenHash: link.tokenHash }).then((res) => {
+        if (!res.success) {
+          openAuthModal('auth-sub-forgot');
+          showAuthAlert(res.error, 'danger');
+          return;
+        }
+        state.otp = { kind: 'reset', mode: MODE_CLOUD, email: res.email, verified: true };
+        openAuthModal('auth-sub-reset');
+        showAuthAlert('Your reset link is confirmed. Choose a new password to finish.', 'success');
+      });
+    }
+    return Account.verifySignupLink({ tokenHash: link.tokenHash }).then((res) => {
+      if (!res.success) {
+        openAuthModal('auth-sub-signin');
+        showAuthAlert(res.error, 'danger');
+        return;
+      }
+      state.otp = null;
+      showToast('✓ Your email is confirmed. Welcome!');
+      handleSignInSuccess(res.user);
+    });
+  }
+
   // Restores a saved cloud session. Until this finishes the workspace stays a guest workspace and the
   // sign-in dialog is not decided, so nobody is shown as signed in (or asked to sign in) on a guess.
   function restoreCloudSession() {
     const showSignIn = () => { if (!state.currentUser) openAuthModal('auth-sub-signin'); };
+    const link = Account.linkFromQuery(window.location.search);
+    if (link) {
+      try {
+        history.replaceState(null, '', window.location.pathname); // the token leaves the address bar at once
+      } catch (e) {
+        // a few browsers refuse this on local files; the link still works once
+      }
+    }
     CloudAuth.restore().then((cloudUser) => {
       if (state.currentUser) return; // a local session is already active
+      if (link && (link.kind === 'recovery' || !cloudUser)) {
+        handleEmailLink(link).catch(showSignIn);
+        return;
+      }
       if (cloudUser) {
         handleSignInSuccess(cloudUser);
         return;
@@ -790,9 +748,9 @@ document.addEventListener('DOMContentLoaded', () => {
       const pendingEmail = CloudAuth.pendingRecoveryEmail();
       if (pendingEmail) {
         // a reload in the middle of a reset must not sign the user in: they finish the password step first
-        state.otp = { kind: 'reset', mode: MODE_CLOUD, email: pendingEmail, verified: true, code: '' };
+        state.otp = { kind: 'reset', mode: MODE_CLOUD, email: pendingEmail, verified: true };
         openAuthModal('auth-sub-reset');
-        showAuthAlert('Your code was verified. Choose a new password to finish resetting your account.', 'success');
+        showAuthAlert('Your reset link was confirmed. Choose a new password to finish resetting your account.', 'success');
         return;
       }
       showSignIn();
@@ -901,10 +859,6 @@ document.addEventListener('DOMContentLoaded', () => {
   function switchAuthSubpanel(subpanelId) {
     clearAuthAlert();
     authSubpanels.forEach(p => p.style.display = p.id === subpanelId ? 'block' : 'none');
-    if (subpanelId === 'auth-sub-otp') {
-      otpBoxes.forEach(b => b.value = '');
-      setTimeout(() => otpBoxes[0]?.focus(), 100);
-    }
   }
 
   const OTP_PURPOSE_TITLES = { email_verification: 'Account Verification', password_reset: 'Password Reset' };
@@ -919,10 +873,10 @@ document.addEventListener('DOMContentLoaded', () => {
       if (left <= 0) {
         clearInterval(resendTimer);
         btnResendOtp.disabled = false;
-        btnResendOtp.textContent = '📨 Send a new code';
+        btnResendOtp.textContent = '📨 Send a new link';
         return;
       }
-      btnResendOtp.textContent = `📨 Send a new code (${left}s)`;
+      btnResendOtp.textContent = `📨 Send a new link (${left}s)`;
       left -= 1;
     };
     tick();

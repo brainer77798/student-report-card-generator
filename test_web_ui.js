@@ -1,8 +1,9 @@
 /**
  * Browser-level tests for the web app (the real index.html in a DOM), against the fake Supabase project.
  *
- * Sign-in is required. Accounts, codes, password recovery and the account's workspace all go through the same
- * code paths as the live app; the fake sends no e-mail and makes no network calls.
+ * Sign-in is required. Accounts, e-mailed links, password recovery and the account's workspace all go through the
+ * same code paths as the live app; the fake sends no e-mail and makes no network calls. An e-mailed link is opened
+ * the way a click on it does: a fresh load of the site with ?token_hash=...&type=... in the address bar.
  */
 
 const assert = require('assert');
@@ -20,13 +21,26 @@ const createFakeSupabase = require('./fake-supabase.js');
 const ROOT = __dirname;
 const ORIGIN = 'http://localhost:3000/';
 // The shipped config points at the real project. The UI tests never reach it: they load an empty config and
-// enable the fake explicitly.
-const TEST_CLOUD_CONFIG = "window.APEX_SUPABASE_CONFIG = { url: '', publishableKey: '', otpLength: 6 };";
+// enable the fake explicitly (boot option `cloud`).
+const TEST_CLOUD_CONFIG = "window.APEX_SUPABASE_CONFIG = { url: '', publishableKey: '' };";
+const FAKE_CLOUD_CONFIG = "window.APEX_SUPABASE_CONFIG = { url: 'https://demo-project.supabase.co', publishableKey: 'sb_publishable_test_key' };";
+// The vendored SDK is replaced by a stand-in that hands the app the fake project's client factory
+const FAKE_SDK = 'window.supabase = { createClient: window.__apexTestCreateClient };';
 const cloudConfig = { url: 'https://demo-project.supabase.co', publishableKey: 'sb_publishable_test_key' };
 
 class LocalOnly extends ResourceLoader {
+  constructor(cloud) {
+    super();
+    this.cloud = !!cloud;
+  }
+
   fetch(url) {
-    if (url.startsWith(ORIGIN) && url.endsWith('/js/supabase-config.js')) return Promise.resolve(Buffer.from(TEST_CLOUD_CONFIG));
+    if (url.startsWith(ORIGIN) && url.endsWith('/js/supabase-config.js')) {
+      return Promise.resolve(Buffer.from(this.cloud ? FAKE_CLOUD_CONFIG : TEST_CLOUD_CONFIG));
+    }
+    if (url.startsWith(ORIGIN) && url.endsWith('/js/vendor/supabase.umd.js') && this.cloud) {
+      return Promise.resolve(Buffer.from(FAKE_SDK));
+    }
     if (url.startsWith(ORIGIN)) {
       try {
         return Promise.resolve(fs.readFileSync(path.join(ROOT, decodeURIComponent(url.slice(ORIGIN.length).split('?')[0]))));
@@ -42,11 +56,12 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const visible = (el) => el.style.display !== 'none';
 const noNetwork = async () => { throw new Error('the app must not call the network in this test'); };
 
-async function boot(fetchImpl = noNetwork, preload) {
+// options.cloud: the fake project (api) the app talks to; options.query: the address bar, e.g. an e-mailed link
+async function boot(fetchImpl = noNetwork, preload, options = {}) {
   const dom = new JSDOM(fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8'), {
-    url: ORIGIN,
+    url: ORIGIN + (options.query || ''),
     runScripts: 'dangerously',
-    resources: new LocalOnly(),
+    resources: new LocalOnly(options.cloud),
     pretendToBeVisual: true,
     beforeParse(w) {
       Object.defineProperty(w, 'crypto', { value: require('crypto').webcrypto, configurable: true });
@@ -58,6 +73,7 @@ async function boot(fetchImpl = noNetwork, preload) {
       w.HTMLCanvasElement.prototype.getContext = () => null;
       w.__errors = [];
       w.addEventListener('error', (e) => w.__errors.push(e.message));
+      if (options.cloud) w.__apexTestCreateClient = options.cloud.createClient;
       if (preload) preload(w);
     }
   });
@@ -68,11 +84,6 @@ async function boot(fetchImpl = noNetwork, preload) {
 
 function fire(w, el, type = 'submit') {
   el.dispatchEvent(new w.Event(type, { bubbles: true, cancelable: true }));
-}
-
-function enableCloud(w, api) {
-  const result = w.eval('CloudAuth').init({ config: cloudConfig, createClient: api.createClient });
-  assert.strictEqual(result.configured, true, result.error);
 }
 
 async function signUp(w, email, name = 'Real Person') {
@@ -87,13 +98,6 @@ async function signUp(w, email, name = 'Real Person') {
   await sleep(300);
 }
 
-async function enterCode(w, code) {
-  const d = w.document;
-  [...d.querySelectorAll('.otp-box')].forEach((box, i) => { box.value = code[i]; });
-  fire(w, d.getElementById('otp-form'));
-  await sleep(400);
-}
-
 async function signInWith(w, email, password) {
   const d = w.document;
   d.getElementById('auth-tab-signin')?.click();
@@ -103,8 +107,19 @@ async function signInWith(w, email, password) {
   await sleep(600);
 }
 
+// Opens the e-mailed link as a click on it does: a fresh load of the site with the link in the address bar
+async function openLink(api, email, kind = 'signup', token) {
+  const mailToken = token || latest(api, email, kind).token;
+  const type = kind === 'recovery' ? 'recovery' : 'email';
+  return boot(api.fetch, null, { cloud: api, query: `?token_hash=${mailToken}&type=${type}` });
+}
+
 const alertText = (d) => d.getElementById('auth-alert-box').textContent;
-const latest = (api, to, type) => api.mailbox.filter((m) => m.to === to && (!type || m.type === type)).pop();
+const latest = (api, to, type) => {
+  const mail = api.mailbox.filter((m) => m.to === to && (!type || m.type === type)).pop();
+  assert.ok(mail, `no ${type || ''} e-mail was sent to ${to}`);
+  return mail;
+};
 
 (async () => {
   // ---------------------------------------------------------------- nobody uses the app without signing in
@@ -126,18 +141,25 @@ const latest = (api, to, type) => api.mailbox.filter((m) => m.to === to && (!typ
     console.log('✓ Web UI: sign-in is required; the dialog cannot be skipped; no demo sign-in or demo wording.');
   }
 
-  // ---------------------------------------------------------------- sign-up, blank workspace, saved to the account
+  // ---------------------------------------------------------------- sign-up, the e-mailed link, blank workspace, saved to the account
   {
     const api = createFakeSupabase();
-    const dom = await boot(api.fetch);
+    const first = await boot(api.fetch, null, { cloud: api });
+    const pending = first.window.document;
+    await signUp(first.window, 'new.teacher@school.edu');
+    assert.ok(visible(pending.getElementById('auth-sub-otp')), 'the "check your email" screen opens after sign-up');
+    assert.strictEqual(pending.querySelectorAll('.otp-box').length, 0, 'there are no code boxes');
+    assert.strictEqual(pending.getElementById('otp-demo-hint-box'), null, 'there is no on-screen code at all');
+    assert.match(pending.getElementById('otp-instruction-text').textContent, /confirmation link/, 'the page says a link was sent');
+    assert.ok(!/\b\d{6}\b/.test(pending.getElementById('otp-instruction-text').textContent), 'no code is printed in the page');
+    assert.strictEqual(api.users.get('new.teacher@school.edu').confirmed, false, 'the account is not confirmed before the link is opened');
+    first.window.close();
+
+    // the link in the e-mail opens the site and confirms the account
+    const dom = await openLink(api, 'new.teacher@school.edu', 'signup');
     const w = dom.window;
     const d = w.document;
-    enableCloud(w, api);
-    await signUp(w, 'new.teacher@school.edu');
-    assert.ok(visible(d.getElementById('auth-sub-otp')), 'the code screen opens after sign-up');
-    assert.strictEqual(d.getElementById('otp-demo-hint-box'), null, 'there is no on-screen code box at all');
-    assert.ok(!/\b\d{6}\b/.test(d.getElementById('otp-instruction-text').textContent), 'the code is not printed in the page');
-    await enterCode(w, latest(api, 'new.teacher@school.edu', 'signup').token);
+    assert.strictEqual(w.location.search, '', 'the link leaves the address bar at once');
     assert.strictEqual(d.getElementById('dd-user-email').textContent, 'new.teacher@school.edu');
     assert.ok(!d.getElementById('auth-modal').classList.contains('active'));
     assert.strictEqual(d.getElementById('cohort-count').textContent, '0', 'a new account starts with no students');
@@ -159,21 +181,28 @@ const latest = (api, to, type) => api.mailbox.filter((m) => m.to === to && (!typ
     await sleep(400);
     assert.ok(d.getElementById('auth-modal').classList.contains('active'), 'signed out: the dialog returns');
     assert.strictEqual(d.getElementById('cohort-count').textContent, '0', 'the signed-out screen shows no account data');
+
+    // a link works once: opening the same link again is refused
+    const used = latest(api, 'new.teacher@school.edu', 'signup').token;
+    const reopened = await openLink(api, 'new.teacher@school.edu', 'signup', used);
+    assert.match(alertText(reopened.window.document), /invalid, has expired, or has already been used/);
+    assert.ok(reopened.window.document.getElementById('auth-modal').classList.contains('active'), 'a used link does not sign anyone in');
+    reopened.window.close();
+
     await signInWith(w, 'new.teacher@school.edu', 'SecurePassword123!');
     assert.strictEqual(d.getElementById('cohort-count').textContent, '1', 'signing in again brings the saved student back');
     assert.deepStrictEqual(w.__errors, [], 'no script errors: ' + w.__errors.join(' | '));
     w.close();
-    console.log('✓ Web UI: sign-up with the e-mailed code opens a blank workspace; typed students are saved to the account.');
+    console.log('✓ Web UI: the e-mailed link confirms the account and opens a blank workspace; typed students are saved; a link works once.');
   }
 
   // ---------------------------------------------------------------- failures are shown, never hidden
   {
     const api = createFakeSupabase();
     api.seedUser('owner@school.edu', 'Owner-Pass-1', { full_name: 'Olu Owner', role: 'faculty', school: 'Apex' });
-    const dom = await boot(api.fetch);
+    const dom = await boot(api.fetch, null, { cloud: api });
     const w = dom.window;
     const d = w.document;
-    enableCloud(w, api);
     api.restFailure = 500;
     await signInWith(w, 'owner@school.edu', 'Owner-Pass-1');
     assert.ok(d.getElementById('auth-modal').classList.contains('active'), 'a workspace that cannot be loaded does not open');
@@ -195,94 +224,103 @@ const latest = (api, to, type) => api.mailbox.filter((m) => m.to === to && (!typ
   // ---------------------------------------------------------------- privacy between accounts
   {
     const api = createFakeSupabase();
-    const dom = await boot(api.fetch);
+    const first = await boot(api.fetch, null, { cloud: api });
+    await signUp(first.window, 'first.teacher@school.edu');
+    first.window.close();
+    const dom = await openLink(api, 'first.teacher@school.edu', 'signup');
     const w = dom.window;
     const d = w.document;
-    enableCloud(w, api);
-    await signUp(w, 'first.teacher@school.edu');
-    await enterCode(w, latest(api, 'first.teacher@school.edu', 'signup').token);
     d.getElementById('student-name').value = 'Only Mine';
     fire(w, d.getElementById('student-name'), 'input');
     await sleep(900);
     d.getElementById('menu-sign-out').click();
     await sleep(400);
     await signUp(w, 'second.teacher@school.edu', 'Second Teacher');
-    await enterCode(w, latest(api, 'second.teacher@school.edu', 'signup').token);
-    assert.strictEqual(d.getElementById('cohort-count').textContent, '0', 'another account never sees the first workspace');
-    assert.doesNotMatch(d.body.textContent, /Only Mine/);
-    dom.window.close();
+    const second = await openLink(api, 'second.teacher@school.edu', 'signup');
+    const d2 = second.window.document;
+    assert.strictEqual(d2.getElementById('cohort-count').textContent, '0', 'another account never sees the first workspace');
+    assert.doesNotMatch(d2.body.textContent, /Only Mine/);
+    second.window.close();
+    w.close();
     console.log('✓ Web UI: each account sees only its own workspace.');
   }
 
-  // ---------------------------------------------------------------- forgot password: three steps, same answer for any address
+  // ---------------------------------------------------------------- forgot password: the same answer for any address, then the e-mailed reset link
   {
     const api = createFakeSupabase({ resendIntervalMs: 0 });
     api.seedUser('tia@school.edu', 'Old-Pass-1', { full_name: 'Tia Teacher', role: 'faculty', school: 'Apex' });
-    const dom = await boot(api.fetch);
+    const dom = await boot(api.fetch, null, { cloud: api });
     const w = dom.window;
     const d = w.document;
-    enableCloud(w, api);
     d.getElementById('link-forgot-password').click();
     d.getElementById('forgot-email').value = 'nobody@school.edu';
     fire(w, d.getElementById('forgot-form'));
     await sleep(300);
-    const unknownText = d.getElementById('otp-instruction-text').textContent;
-    assert.match(unknownText, /If an account exists with this email address/);
-    assert.strictEqual(api.mailbox.filter((m) => m.to === 'nobody@school.edu').length, 0);
+    assert.match(d.getElementById('otp-instruction-text').textContent, /If an account exists with this email address/);
+    assert.strictEqual(api.mailbox.filter((m) => m.to === 'nobody@school.edu').length, 0, 'no e-mail for an unknown address');
     d.getElementById('btn-otp-change-email').click();
     d.getElementById('forgot-email').value = 'tia@school.edu';
     fire(w, d.getElementById('forgot-form'));
     await sleep(300);
     assert.match(d.getElementById('otp-instruction-text').textContent, /If an account exists with this email address/);
-    const code = latest(api, 'tia@school.edu', 'recovery').token;
-    await enterCode(w, code === '000000' ? '111111' : '000000');
-    assert.match(alertText(d), /invalid or has expired/);
-    await enterCode(w, code);
-    assert.ok(visible(d.getElementById('auth-sub-reset')), 'the right code opens the new-password step');
-    const set = (a, b) => { d.getElementById('reset-new-password').value = a; d.getElementById('reset-confirm-password').value = b; };
+    dom.window.close();
+
+    // a link that was never sent is refused, and the page goes back to the reset request
+    const bad = await openLink(api, 'tia@school.edu', 'recovery', '0'.repeat(64));
+    assert.match(alertText(bad.window.document), /invalid, has expired, or has already been used/);
+    assert.ok(visible(bad.window.document.getElementById('auth-sub-forgot')), 'a refused link goes back to the reset request');
+    bad.window.close();
+
+    // the e-mailed reset link opens the new-password step
+    const opened = await openLink(api, 'tia@school.edu', 'recovery');
+    const w2 = opened.window;
+    const d2 = w2.document;
+    assert.strictEqual(w2.location.search, '', 'the reset link leaves the address bar at once');
+    assert.ok(visible(d2.getElementById('auth-sub-reset')), 'the reset link opens the new-password step');
+    const set = (a, b) => { d2.getElementById('reset-new-password').value = a; d2.getElementById('reset-confirm-password').value = b; };
     set('New-Pass-2', 'New-Pass-3');
-    fire(w, d.getElementById('reset-password-form'));
+    fire(w2, d2.getElementById('reset-password-form'));
     await sleep(200);
-    assert.match(alertText(d), /do not match/);
+    assert.match(alertText(d2), /do not match/);
     set('onlyletters', 'onlyletters');
-    fire(w, d.getElementById('reset-password-form'));
+    fire(w2, d2.getElementById('reset-password-form'));
     await sleep(200);
-    assert.match(alertText(d), /letter and one number/);
+    assert.match(alertText(d2), /letter and one number/);
     assert.strictEqual(api.users.get('tia@school.edu').password, 'Old-Pass-1', 'nothing changed yet');
     set('New-Pass-2', 'New-Pass-2');
-    fire(w, d.getElementById('reset-password-form'));
+    fire(w2, d2.getElementById('reset-password-form'));
     await sleep(400);
-    assert.ok(visible(d.getElementById('auth-sub-signin')), 'back to sign in');
-    assert.strictEqual(d.getElementById('signin-email').value, 'tia@school.edu');
-    await signInWith(w, 'tia@school.edu', 'Old-Pass-1');
-    assert.match(alertText(d), /incorrect/);
-    await signInWith(w, 'tia@school.edu', 'New-Pass-2');
-    assert.strictEqual(d.getElementById('dd-user-email').textContent, 'tia@school.edu');
-    assert.deepStrictEqual(w.__errors, [], 'no script errors: ' + w.__errors.join(' | '));
-    dom.window.close();
-    console.log('✓ Web UI: three-step recovery; the same wording for any address; the password changes only after the code.');
+    assert.ok(visible(d2.getElementById('auth-sub-signin')), 'back to sign in');
+    assert.strictEqual(d2.getElementById('signin-email').value, 'tia@school.edu');
+    await signInWith(w2, 'tia@school.edu', 'Old-Pass-1');
+    assert.match(alertText(d2), /incorrect/);
+    await signInWith(w2, 'tia@school.edu', 'New-Pass-2');
+    assert.strictEqual(d2.getElementById('dd-user-email').textContent, 'tia@school.edu');
+    assert.deepStrictEqual(w2.__errors, [], 'no script errors: ' + w2.__errors.join(' | '));
+    w2.close();
+    console.log('✓ Web UI: forgot password gives the same answer for any address; the reset link opens the password step; the password changes only after the link.');
   }
 
+  // ---------------------------------------------------------------- a reload in the middle of a reset
   {
     const api = createFakeSupabase({ resendIntervalMs: 0 });
     api.seedUser('tia@school.edu', 'Old-Pass-1', { full_name: 'Tia Teacher', role: 'faculty' });
-    const dom = await boot(api.fetch, (w0) => { w0.sessionStorage.setItem('apex_cloud_recovery_email', 'tia@school.edu'); });
+    const dom = await boot(api.fetch, (w0) => { w0.sessionStorage.setItem('apex_cloud_recovery_email', 'tia@school.edu'); }, { cloud: api });
     const d = dom.window.document;
     assert.ok(d.getElementById('auth-modal').classList.contains('active'));
     assert.ok(visible(d.getElementById('auth-sub-reset')), 'a reload in the middle of a reset resumes at the new-password step');
     assert.strictEqual(d.getElementById('user-name-disp').textContent, 'Not signed in', 'and it does not sign the user in');
     dom.window.close();
-    console.log('✓ Web UI: a reload during a password reset cannot skip the code.');
+    console.log('✓ Web UI: a reload during a password reset cannot skip the reset link.');
   }
 
   // ---------------------------------------------------------------- account actions
   {
     const api = createFakeSupabase({ resendIntervalMs: 0 });
     api.seedUser('owner@school.edu', 'Owner-Pass-1', { full_name: 'Olu Owner', role: 'faculty', school: 'Apex' });
-    const dom = await boot(api.fetch);
+    const dom = await boot(api.fetch, null, { cloud: api });
     const w = dom.window;
     const d = w.document;
-    enableCloud(w, api);
     await signInWith(w, 'owner@school.edu', 'Owner-Pass-1');
     assert.match(d.getElementById('user-name-disp').textContent, /Olu/);
     assert.strictEqual(d.getElementById('menu-delete-account').style.display, '', 'a cloud account can be deleted');

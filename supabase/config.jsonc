@@ -266,9 +266,10 @@
       // "require_current_password": true,
       // Controls the minimum amount of time that must pass before sending another signup confirmation or password reset email.
       "max_frequency": "1s",
-      // Number of characters used in the email OTP.
+      // Number of characters of the one-time token. The app's e-mails do not show it: they carry a link
+      // ({{ .TokenHash }}), so the user never types a code. Six is the minimum Supabase accepts.
       "otp_length": 6,
-      // Number of seconds before the email OTP expires (defaults to 1 hour).
+      // Number of seconds before the link (and the token inside it) expires: one hour.
       "otp_expiry": 3600,
 
       // Real e-mail through Resend (see SUPABASE_SETUP.md). The password is read from the environment at push time,
@@ -283,14 +284,15 @@
         "sender_name": "Apex Grade Studio"
       },
 
-      // The two e-mails the app relies on. Both contain {{ .Token }}: the six-digit code the user types into the app.
+      // The two e-mails the app relies on. Both carry a link to the site ({{ .SiteURL }}/?token_hash={{ .TokenHash }}&type=...),
+      // which opens the app and confirms the sign-up or starts the password reset. There is no code to type.
       "template": {
         "confirmation": {
-          "subject": "Your Apex Grade Studio verification code",
+          "subject": "Welcome to Apex Grade Studio: confirm your sign-up",
           "content_path": "./supabase/templates/confirmation.html"
         },
         "recovery": {
-          "subject": "Your Apex Grade Studio Password Reset Code",
+          "subject": "Reset your Apex Grade Studio password",
           "content_path": "./supabase/templates/recovery.html"
         }
       },

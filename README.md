@@ -5,7 +5,7 @@ Three editions that share one set of grading rules:
 | Edition | Run it | Accounts | Data |
 |---|---|---|---|
 | **Web app** (`index.html`, `js/`) | `npm start`, then open http://localhost:3000 | **Supabase accounts** (sign-in required) | the account's row in the Supabase project |
-| **Streamlit edition** (`streamlit_app.py`, `app_backend.py`, `supabase_backend.py`) | `streamlit run streamlit_app.py` (or the hosted app) | the same Supabase accounts and e-mail codes as the web app | the Supabase project (one private row per account) |
+| **Streamlit edition** (`streamlit_app.py`, `app_backend.py`, `supabase_backend.py`) | `streamlit run streamlit_app.py` (or the hosted app) | the same Supabase accounts and e-mailed links as the web app | the Supabase project (one private row per account) |
 | **Command-line tool** (`grade_generator.py`) | `python grade_generator.py` | none | prints to the terminal |
 
 All three compute the same percentages, GPAs, grades, statuses, remarks, rankings and verification codes. The
@@ -18,8 +18,8 @@ npm install
 npm start                 # web app at http://localhost:3000 (serves only the app files)
 ```
 
-There is no demo mode. Create an account with your e-mail address: Supabase e-mails a six-digit code, and the
-app asks for it. Setting up the Supabase project and e-mail is in **[SUPABASE_SETUP.md](SUPABASE_SETUP.md)**.
+There is no demo mode. Create an account with your e-mail address: Supabase e-mails a welcome message with a link, and
+opening the link confirms the account. Setting up the Supabase project and e-mail is in **[SUPABASE_SETUP.md](SUPABASE_SETUP.md)**.
 
 Streamlit edition and CLI (Python 3.10 or newer):
 
@@ -30,10 +30,11 @@ streamlit run streamlit_app.py
 
 ## Accounts
 
-- **New accounts are cloud accounts** in Supabase Auth. Sign-up sends a six-digit code by e-mail (Supabase sends it
-  through Resend). The account is signed in once the code is confirmed.
-- **Password recovery** has three steps: enter your e-mail, enter the code, choose a new password. The answer is the same
-  for every address, codes are one-time and expire, and the password changes only after the code is checked.
+- **New accounts are cloud accounts** in Supabase Auth. Sign-up sends an e-mail with a link to the site (Supabase sends it
+  through Resend). Opening the link confirms the account and signs you in. There is no code to type.
+- **Password recovery** has three steps: enter your e-mail, open the reset link in the e-mail, choose a new password. The
+  answer is the same for every address, links are one-time and expire after an hour, and the password changes only after
+  the link is opened.
 - **Change password** and **Delete account** ask for your current password again. Deletion runs in a Supabase Edge
   Function that acts only on the caller's own account.
 - **Remember this device** keeps the session in the browser's storage. When it is off, the session ends with the browser tab.
@@ -86,7 +87,7 @@ npm run test:ui   # the real index.html in a DOM: sign-in required, sign-up, rec
 npm run test:app  # Streamlit edition and backend: JS/Python parity, QR parity, UI tests (needs requirements.txt)
 ```
 
-The cloud tests use `fake-supabase.js`, which follows Supabase Auth's rules (one-time codes, expiry, unconfirmed
+The cloud tests use `fake-supabase.js`, which follows Supabase Auth's rules (one-time links, expiry, unconfirmed
 sign-ins, recovery sessions, rate limits) and sends no e-mail. They prove the app's decisions, not your Supabase
 project or your e-mail delivery; test those as described in SUPABASE_SETUP.md, step 8.
 
@@ -96,7 +97,7 @@ project or your e-mail delivery; test those as described in SUPABASE_SETUP.md, s
 index.html, css/style.css          web app screens and styles
 js/app.js                          web app controller (screens, studio, analytics, print)
 js/account.js                      the account calls the screens make (all cloud)
-js/cloud-auth.js                   Supabase Auth: sign-up, codes, recovery, change password, delete account
+js/cloud-auth.js                   Supabase Auth: sign-up, e-mailed links, recovery, change password, delete account
 js/supabase-config.js              public project URL and publishable key (fill this in)
 js/vendor/supabase.umd.js          the Supabase JavaScript SDK v2, vendored (npm run vendor:supabase refreshes it)
 js/calculator.js                   grading engine (JS)  |  js/storage.js  per-account gradebooks

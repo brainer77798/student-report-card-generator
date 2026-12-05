@@ -1,7 +1,7 @@
 # Email verification
 
 Checks whether an email address is well formed, whether its domain can receive mail, and (optionally) whether the mailbox
-exists. It is separate from the sign-up code: the six-digit code is sent by Supabase (see `SUPABASE_SETUP.md`). This tool
+exists. It is separate from sign-up: the confirmation link is sent by Supabase (see `SUPABASE_SETUP.md`). This tool
 answers a different question: *is this address worth sending to?*
 
 Nothing here sends mail to the address. The optional SMTP check opens a session with the domain's mail server, asks

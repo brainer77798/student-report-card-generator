@@ -1,8 +1,9 @@
 """
 Cloud accounts and workspaces for the Streamlit edition, backed by the same Supabase project as the web app.
 
-- Accounts and e-mail codes: Supabase Auth (sign-up confirmation, sign-in, password recovery, password change).
-  Supabase sends the e-mails through the project's SMTP settings, so this app needs no e-mail secrets.
+- Accounts and e-mailed links: Supabase Auth (sign-up confirmation, sign-in, password recovery, password change).
+  The e-mails carry a link to this site (no code to type). Supabase sends them through the project's SMTP settings,
+  so this app needs no e-mail secrets.
 - Each account's workspace (students, marks, tasks) is one row in the `workspaces` table, readable and writable only by
   that account (row-level security). See supabase/schema.sql.
 
@@ -26,26 +27,28 @@ from email_checks import check_email
 # Public values (safe to commit). Override with APEX_SUPABASE_URL / APEX_SUPABASE_PUBLISHABLE_KEY if you use another project.
 DEFAULT_SUPABASE_URL = "https://gpzwbeeadxxnuanbcvav.supabase.co"
 DEFAULT_PUBLISHABLE_KEY = "sb_publishable_QRynZ9NvQgjU1TzFQcM3fA_AWCJ8Lwl"
-OTP_LENGTH = 6
 RESEND_COOLDOWN_SECONDS = 60
 ROLES = ("student", "faculty", "admin")
 ROLE_LABELS = {"student": "Student / Candidate", "faculty": "Faculty / Teacher", "admin": "School Administrator"}
 DEFAULT_INSTITUTION = "Apex International Academy"
-GENERIC_RESET_MESSAGE = "If an account exists with this email address, we've sent a password verification code. Please check your inbox."
-GENERIC_CODE_ERROR = "The verification code is invalid or has expired. Please try again or request a new code."
+GENERIC_RESET_MESSAGE = "If an account exists with this email address, we've sent a password reset link. Open it to choose a new password."
+GENERIC_LINK_ERROR = "This link is invalid, has expired, or has already been used. Sign in, or request a new link."
+# The e-mail link opens this site as ?token_hash=...&type=email (sign-up) or type=recovery (password reset).
+LINK_TYPES = {"email": "email", "signup": "email", "recovery": "recovery"}
+LINK_TOKEN = re.compile(r"[A-Za-z0-9_-]{16,256}")
 
 
 class CloudError(Exception):
     """A failure with a message that is safe to show to a user (never a raw provider response or a stack trace)."""
 
     def __init__(self, message: str, *, code: str = "", rate_limited: bool = False, retry_after: int = 0,
-                 needs_code: bool = False, network: bool = False) -> None:
+                 needs_confirmation: bool = False, network: bool = False) -> None:
         super().__init__(message)
         self.message = message
         self.code = code
         self.rate_limited = rate_limited
         self.retry_after = retry_after
-        self.needs_code = needs_code
+        self.needs_confirmation = needs_confirmation
         self.network = network
 
 
@@ -107,12 +110,12 @@ def describe_error(status: int, body: Any, fallback: str) -> CloudError:
     if re.search(r"invalid login credentials", combined, re.I):
         return CloudError("The email address or password is incorrect.", code="invalid_credentials")
     if re.search(r"email not confirmed", combined, re.I):
-        return CloudError("Your email address is not verified yet. Enter the 6-digit code we emailed you.",
-                          code="email_not_confirmed", needs_code=True)
+        return CloudError("Your email address is not confirmed yet. Open the confirmation link we sent you, or ask for a new one.",
+                          code="email_not_confirmed", needs_confirmation=True)
     if re.search(r"new password should be different|same as the old password", combined, re.I):
         return CloudError("Your new password must be different from your current password.", code="same_password")
     if re.search(r"expired|invalid.*(token|otp)|(token|otp).*invalid|otp_expired", combined, re.I):
-        return CloudError(GENERIC_CODE_ERROR, code="invalid_code")
+        return CloudError(GENERIC_LINK_ERROR, code="invalid_link")
     if re.search(r"password", combined, re.I) and re.search(r"least|characters|weak|common", combined, re.I):
         return CloudError(f"Password was rejected: {text[:160]}", code="weak_password")
     return CloudError(fallback, code=code)
@@ -257,22 +260,23 @@ class CloudClient:
         payload = self._request("POST", "/auth/v1/signup", body={"email": clean_email, "password": password, "data": metadata},
                                 fallback="We could not create your account right now. Please try again.")
         if payload.get("access_token"):  # confirmation is switched off in Supabase: signed in straight away
-            return {"needs_code": False, "email": clean_email, "session": self._session_from(payload)}
+            return {"needs_confirmation": False, "email": clean_email, "session": self._session_from(payload)}
         # An address that already has an account is answered the same way (no identities, no e-mail): no hint is given
-        return {"needs_code": True, "email": clean_email, "session": None}
+        return {"needs_confirmation": True, "email": clean_email, "session": None}
 
-    def verify_signup(self, email: str, code: str) -> Dict[str, Any]:
-        clean_email = self.normalize_email(email)
-        clean_code = str(code or "").strip()
-        if not re.fullmatch(rf"\d{{{OTP_LENGTH}}}", clean_code):
-            raise CloudError(f"Enter the {OTP_LENGTH}-digit code from your email.")
-        payload = self._request("POST", "/auth/v1/verify", body={"type": "signup", "email": clean_email, "token": clean_code},
-                                fallback=GENERIC_CODE_ERROR)
+    def verify_link(self, token_hash: str, kind: str) -> Dict[str, Any]:
+        """Exchanges the token from an e-mailed link for a session. kind: 'signup' (or 'email') or 'recovery'."""
+        clean_token = str(token_hash or "").strip()
+        otp_type = LINK_TYPES.get(str(kind or "").strip().lower())
+        if otp_type is None or not LINK_TOKEN.fullmatch(clean_token):
+            raise CloudError(GENERIC_LINK_ERROR, code="invalid_link")
+        payload = self._request("POST", "/auth/v1/verify", body={"type": otp_type, "token_hash": clean_token},
+                                fallback=GENERIC_LINK_ERROR)
         return self._session_from(payload)
 
     def resend_signup(self, email: str) -> None:
         self._request("POST", "/auth/v1/resend", body={"type": "signup", "email": self.normalize_email(email)},
-                      fallback="We could not send a new code right now. Please try again shortly.")
+                      fallback="We could not send a new link right now. Please try again shortly.")
 
     def sign_in(self, email: str, password: str) -> Dict[str, Any]:
         clean_email = self.normalize_email(email)
@@ -295,16 +299,7 @@ class CloudClient:
         if not self.valid_email(clean_email):
             raise CloudError("Please enter a valid email address.")
         self._request("POST", "/auth/v1/recover", body={"email": clean_email},
-                      fallback="We could not send a code right now. Please try again shortly.")
-
-    def verify_recovery(self, email: str, code: str) -> Dict[str, Any]:
-        clean_code = str(code or "").strip()
-        if not re.fullmatch(rf"\d{{{OTP_LENGTH}}}", clean_code):
-            raise CloudError(f"Enter the {OTP_LENGTH}-digit code from your email.")
-        payload = self._request("POST", "/auth/v1/verify",
-                                body={"type": "recovery", "email": self.normalize_email(email), "token": clean_code},
-                                fallback=GENERIC_CODE_ERROR)
-        return self._session_from(payload)
+                      fallback="We could not send a reset link right now. Please try again shortly.")
 
     def update_password(self, session: Dict[str, Any], new_password: str) -> Dict[str, Any]:
         problem = self.password_problem(new_password)

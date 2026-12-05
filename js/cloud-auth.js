@@ -1,14 +1,15 @@
 /**
  * Cloud accounts for Apex Grade Studio, backed by Supabase Auth (js/cloud-auth.js).
  *
- * - Sign-up, sign-in, e-mail one-time codes, password recovery and account deletion run on Supabase Auth.
+ * - Sign-up, sign-in, e-mailed links, password recovery and account deletion run on Supabase Auth.
  *   The browser only ever holds the project URL and the PUBLISHABLE key (a service-role key is refused).
- * - Verification codes are checked by Supabase (verifyOtp). Nothing here trusts a client-side flag as
- *   proof of e-mail ownership, and no code is stored in localStorage or printed to the console.
+ * - The e-mails carry a link to this site (?token_hash=...&type=email or type=recovery). The app exchanges the
+ *   token with Supabase (verifyOtp). Nothing here trusts a client-side flag as proof of e-mail ownership, and
+ *   no token is stored in localStorage or printed to the console.
  * - "Remember this device" chooses the storage: localStorage when ticked, sessionStorage (ends with the
  *   browser tab) when not. Supabase keeps the session fresh with automatic token refresh.
- * - Password recovery is a three-step flow: request code -> verify code -> new password. A recovery
- *   session is only ever used for the password change, and a reload cannot skip the code step.
+ * - Password recovery is a two-step flow: the reset link -> new password. A recovery session is only ever
+ *   used for the password change, and a reload cannot skip the link step.
  *
  * Every method returns a plain result object ({ success, error, ... }) and never throws, so the UI never
  * shows a stack trace or a raw provider response.
@@ -19,15 +20,16 @@ const CloudAuth = (() => {
   const ROLE_LABELS = { student: 'Student Candidate', faculty: 'Faculty / Teacher', admin: 'School Administrator' };
   const DEFAULT_INSTITUTION = 'Apex International Academy';
   const AUTH_STORAGE_KEY = 'apex-grade-studio.auth';          // supabase-js session key
-  const RECOVERY_KEY = 'apex_cloud_recovery_email';            // sessionStorage: a code was verified, password not yet changed
-  const RESEND_COOLDOWN_SECONDS = 60;                          // Supabase's default minimum interval between codes
-  const GENERIC_RESET_MESSAGE = "If an account exists with this email address, we've sent a password verification code. Please check your inbox.";
-  const GENERIC_CODE_ERROR = 'The verification code is invalid or has expired. Please try again or request a new code.';
+  const RECOVERY_KEY = 'apex_cloud_recovery_email';            // sessionStorage: a reset link was opened, password not yet changed
+  const RESEND_COOLDOWN_SECONDS = 60;                          // Supabase's default minimum interval between e-mails
+  const GENERIC_RESET_MESSAGE = "If an account exists with this email address, we've sent a password reset link. Open it to choose a new password.";
+  const GENERIC_LINK_ERROR = 'This link is invalid, has expired, or has already been used. Sign in, or request a new link.';
+  const LINK_TYPES = { email: 'email', signup: 'email', recovery: 'recovery' }; // ?type= in the e-mailed link
+  const LINK_TOKEN = /^[A-Za-z0-9_-]{16,256}$/;
 
   let client = null;
   let endpoint = { url: '', key: '' };
   let configProblem = 'Cloud accounts are not set up yet. Add your Supabase project URL and publishable key to js/supabase-config.js (see SUPABASE_SETUP.md).';
-  let codeLength = 6;
   let rememberPreference = true;
   const memoryStore = {};
   const listeners = [];
@@ -122,8 +124,18 @@ const CloudAuth = (() => {
     return value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
   }
 
-  function isValidCode(value) {
-    return new RegExp(`^\\d{${codeLength}}$`).test(String(value || '').trim());
+  /** Reads the e-mailed link from an address query string: { tokenHash, kind } or null. kind is 'email' or 'recovery'. */
+  function linkFromQuery(search) {
+    let params;
+    try {
+      params = new URLSearchParams(String(search || ''));
+    } catch (e) {
+      return null;
+    }
+    const tokenHash = String(params.get('token_hash') || '').trim();
+    const kind = LINK_TYPES[String(params.get('type') || '').trim().toLowerCase()];
+    if (!kind || !LINK_TOKEN.test(tokenHash)) return null;
+    return { tokenHash, kind };
   }
 
   /** Same rule for sign-up, recovery and changes: 8-128 characters with at least one letter and one number. */
@@ -171,11 +183,11 @@ const CloudAuth = (() => {
       };
     }
     if (/invalid login credentials/i.test(text)) return { message: 'The email address or password is incorrect.' };
-    if (/email not confirmed/i.test(text)) return { message: 'Your email address is not verified yet. Enter the 6-digit code we emailed you.', unverified: true };
+    if (/email not confirmed/i.test(text)) return { message: 'Your email address is not confirmed yet. Open the confirmation link we sent you, or ask for a new one.', unconfirmed: true };
     if (/new password should be different|same as the old password|different from the old/i.test(text)) {
       return { message: 'Your new password must be different from your current password.' };
     }
-    if (/expired|invalid.*(token|otp)|(token|otp).*invalid|otp_expired/i.test(text)) return { message: GENERIC_CODE_ERROR };
+    if (/expired|invalid.*(token|otp)|(token|otp).*invalid|otp_expired/i.test(text)) return { message: GENERIC_LINK_ERROR };
     if (error && (error.name === 'AuthRetryableFetchError' || error.name === 'TypeError' || /failed to fetch|network|fetch/i.test(text))) {
       return { message: 'Network problem: could not reach the account service. Check your connection and try again.', network: true };
     }
@@ -256,7 +268,6 @@ const CloudAuth = (() => {
     const cfg = options.config || (typeof window !== 'undefined' && window.APEX_SUPABASE_CONFIG) || {};
     const url = String(cfg.url || '').trim();
     const key = String(cfg.publishableKey || '').trim();
-    if (Number.isInteger(cfg.otpLength) && cfg.otpLength >= 4 && cfg.otpLength <= 10) codeLength = cfg.otpLength;
 
     client = null;
     if (!url || !key) {
@@ -328,7 +339,7 @@ const CloudAuth = (() => {
     return sessionToApp(data.session);
   }
 
-  /** The e-mail of a password reset whose code was verified but whose password is not yet changed, or null. */
+  /** The e-mail of a password reset whose link was opened but whose password is not yet changed, or null. */
   function pendingRecoveryEmail() {
     return readRecoveryEmail();
   }
@@ -410,8 +421,9 @@ const CloudAuth = (() => {
 
   // ------------------------------------------------------------------ sign-up and sign-in
   /**
-   * Creates the cloud account. Supabase e-mails a 6-digit code (Confirm signup template with {{ .Token }}).
-   * The account is not signed in until that code is verified (or until Supabase's confirmation is turned off).
+   * Creates the cloud account. Supabase e-mails a welcome message with a confirmation link to this site (the
+   * Confirm sign up template, supabase/templates/confirmation.html). The account is not signed in until that
+   * link is opened (or until Supabase's confirmation is turned off).
    */
   async function register({ name, email, password, role = 'faculty', institution, rollNo, remember = true } = {}) {
     const blocked = notReady();
@@ -441,46 +453,45 @@ const CloudAuth = (() => {
     // Supabase answers an address that already has an account with a user that has no identities. Say the same thing
     // in both cases so the form cannot be used to find out which addresses have accounts.
     const existing = data && data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0;
-    const needsCode = !(data && data.session) || existing;
+    const needsConfirmation = !(data && data.session) || existing;
     if (data && data.session && !existing) {
-      return { success: true, email: cleanEmail, needsCode: false, session: sessionToApp(data.session), user: mapUser(data.session.user), message: 'Your account is ready.' };
+      return { success: true, email: cleanEmail, needsConfirmation: false, session: sessionToApp(data.session), user: mapUser(data.session.user), message: 'Your account is ready.' };
     }
     return {
       success: true,
       email: cleanEmail,
-      needsCode,
+      needsConfirmation,
       session: null,
       user: null,
-      message: 'Check your inbox: we have sent a 6-digit code to finish creating your account. It is valid for a limited time.'
+      message: "Welcome to Apex Grade Studio! We've sent a confirmation link to your email. Open it to finish creating your account. The link works once and expires after one hour."
     };
   }
 
-  /** Confirms a sign-up code. On success the account is signed in. */
-  async function verifySignupCode({ email, code, remember = true } = {}) {
+  /** Confirms the account from the e-mailed link (token_hash). On success the account is signed in. */
+  async function verifySignupLink({ tokenHash, remember = true } = {}) {
     const blocked = notReady();
     if (blocked) return blocked;
-    const cleanEmail = normalizeEmail(email);
-    const cleanCode = String(code || '').trim();
-    if (!isValidCode(cleanCode)) return fail(`Enter the ${codeLength}-digit code from your email.`);
+    const token = String(tokenHash || '').trim();
+    if (!LINK_TOKEN.test(token)) return fail(GENERIC_LINK_ERROR, { invalidLink: true });
     setRemember(remember);
-    const { data, error } = await safeCall(() => client.auth.verifyOtp({ email: cleanEmail, token: cleanCode, type: 'signup' }));
+    const { data, error } = await safeCall(() => client.auth.verifyOtp({ token_hash: token, type: 'email' }));
     if (error || !data || !data.session) {
-      return fail(describeError(error, GENERIC_CODE_ERROR).message);
+      return fail(describeError(error, GENERIC_LINK_ERROR).message, { invalidLink: true });
     }
-    return { success: true, email: cleanEmail, session: sessionToApp(data.session), message: 'Email verified. Welcome!' };
+    return { success: true, email: normalizeEmail(data.session.user.email), session: sessionToApp(data.session), message: 'Your email is confirmed. Welcome!' };
   }
 
-  async function resendSignupCode(email) {
+  async function resendSignupLink(email) {
     const blocked = notReady();
     if (blocked) return blocked;
     const cleanEmail = normalizeEmail(email);
     if (!isValidEmail(cleanEmail)) return fail('Please enter a valid email address.');
     const { error } = await safeCall(() => client.auth.resend({ type: 'signup', email: cleanEmail }));
     if (error) {
-      const described = describeError(error, 'We could not send a new code right now. Please try again shortly.');
+      const described = describeError(error, 'We could not send a new link right now. Please try again shortly.');
       return fail(described.message, { throttled: !!described.rateLimited, retryAfter: described.retryAfter });
     }
-    return { success: true, email: cleanEmail, cooldownSeconds: RESEND_COOLDOWN_SECONDS, message: 'A new code was sent. The previous code no longer works.' };
+    return { success: true, email: cleanEmail, cooldownSeconds: RESEND_COOLDOWN_SECONDS, message: 'A new confirmation link was sent. The previous link no longer works.' };
   }
 
   async function login({ email, password, remember = true } = {}) {
@@ -493,14 +504,14 @@ const CloudAuth = (() => {
     const { data, error } = await safeCall(() => client.auth.signInWithPassword({ email: cleanEmail, password }));
     if (error) {
       const described = describeError(error, 'Sign-in failed. Please try again.');
-      return fail(described.message, { needsCode: !!described.unverified, email: cleanEmail, throttled: !!described.rateLimited, retryAfter: described.retryAfter });
+      return fail(described.message, { needsConfirmation: !!described.unconfirmed, email: cleanEmail, throttled: !!described.rateLimited, retryAfter: described.retryAfter });
     }
     if (!data || !data.session) return fail('Sign-in failed. Please try again.');
     return { success: true, session: sessionToApp(data.session), email: cleanEmail };
   }
 
   // ------------------------------------------------------------------ password recovery (three steps)
-  /** Step 1: e-mail a recovery code. The answer is the same whether or not the address has an account. */
+  /** Step 1: e-mail a reset link. The answer is the same whether or not the address has an account. */
   async function requestPasswordReset(email) {
     const blocked = notReady();
     if (blocked) return blocked;
@@ -508,29 +519,28 @@ const CloudAuth = (() => {
     if (!isValidEmail(cleanEmail)) return fail('Please enter a valid email address.');
     const { error } = await safeCall(() => client.auth.resetPasswordForEmail(cleanEmail));
     if (error) {
-      const described = describeError(error, 'We could not send a code right now. Please try again shortly.');
+      const described = describeError(error, 'We could not send a reset link right now. Please try again shortly.');
       return fail(described.message, { throttled: !!described.rateLimited, retryAfter: described.retryAfter });
     }
     return { success: true, email: cleanEmail, cooldownSeconds: RESEND_COOLDOWN_SECONDS, message: GENERIC_RESET_MESSAGE };
   }
 
-  /** Step 2: Supabase checks the code. Success starts a recovery session that can only change the password. */
-  async function verifyPasswordResetCode({ email, code } = {}) {
+  /** Step 2: the reset link is exchanged for a recovery session that can only change the password. */
+  async function verifyPasswordResetLink({ tokenHash } = {}) {
     const blocked = notReady();
     if (blocked) return blocked;
-    const cleanEmail = normalizeEmail(email);
-    const cleanCode = String(code || '').trim();
-    if (!isValidEmail(cleanEmail)) return fail('Please enter a valid email address.');
-    if (!isValidCode(cleanCode)) return fail(`Enter the ${codeLength}-digit code from your email.`);
+    const token = String(tokenHash || '').trim();
+    if (!LINK_TOKEN.test(token)) return fail(GENERIC_LINK_ERROR, { invalidLink: true });
     setRemember(false); // the recovery session lives in this tab only
-    const { data, error } = await safeCall(() => client.auth.verifyOtp({ email: cleanEmail, token: cleanCode, type: 'recovery' }));
+    const { data, error } = await safeCall(() => client.auth.verifyOtp({ token_hash: token, type: 'recovery' }));
     if (error) {
-      const described = describeError(error, GENERIC_CODE_ERROR);
-      return fail(described.message, { throttled: !!described.rateLimited, retryAfter: described.retryAfter });
+      const described = describeError(error, GENERIC_LINK_ERROR);
+      return fail(described.message, { invalidLink: true, throttled: !!described.rateLimited, retryAfter: described.retryAfter });
     }
-    if (!data || !data.session) return fail('Could not start the password reset. Please request a new code.');
-    writeRecoveryEmail(cleanEmail);
-    return { success: true, email: cleanEmail, message: 'Code verified. Choose your new password.' };
+    if (!data || !data.session || !data.session.user) return fail('Could not start the password reset. Please request a new link.', { invalidLink: true });
+    const email = normalizeEmail(data.session.user.email);
+    writeRecoveryEmail(email);
+    return { success: true, email, message: 'Your reset link is confirmed. Choose your new password.' };
   }
 
   /** Step 3: change the password, only after step 2 succeeded in this tab. Then sign the recovery session out. */
@@ -538,13 +548,13 @@ const CloudAuth = (() => {
     const blocked = notReady();
     if (blocked) return blocked;
     const recoveryEmail = readRecoveryEmail();
-    if (!recoveryEmail) return fail('Please verify the code from your email first.', { needsVerification: true });
+    if (!recoveryEmail) return fail('Please open the reset link from your email first.', { needsVerification: true });
     const problem = passwordProblem(newPassword);
     if (problem) return fail(problem);
     const { data: sessionData } = await safeCall(() => client.auth.getSession());
     if (!sessionData || !sessionData.session) {
       writeRecoveryEmail(null);
-      return fail('Your verification has expired. Please request a new code.', { needsVerification: true });
+      return fail('Your reset link has expired. Please request a new link.', { needsVerification: true });
     }
     const { error } = await safeCall(() => client.auth.updateUser({ password: newPassword }));
     if (error) return fail(describeError(error, 'We could not update your password. Please try again.').message);
@@ -630,16 +640,18 @@ const CloudAuth = (() => {
     pendingRecoveryEmail,
     logout,
     register,
-    verifySignupCode,
-    resendSignupCode,
+    linkFromQuery,
+    verifySignupLink,
+    resendSignupLink,
     login,
     requestPasswordReset,
-    verifyPasswordResetCode,
+    verifyPasswordResetLink,
     completePasswordReset,
     cancelPasswordReset,
     changePassword,
     deleteAccount,
     GENERIC_RESET_MESSAGE,
+    GENERIC_LINK_ERROR,
     RESEND_COOLDOWN_SECONDS
   };
 })();

@@ -1,13 +1,14 @@
 """
 Tests for supabase_backend.py (accounts and workspaces) with a fake Supabase transport.
 
-The fake follows Supabase Auth's rules the app depends on (one-time codes, expiry, unconfirmed sign-ins, the
+The fake follows Supabase Auth's rules the app depends on (one-time link tokens, expiry, unconfirmed sign-ins, the
 "different password" rule, rate limits, network errors) and a workspaces table that is private per account, like the
 row-level security in supabase/schema.sql. It sends no e-mail and makes no network calls.
 """
 
 import base64
 import json
+import secrets
 import time
 import unittest
 from urllib.parse import urlsplit
@@ -28,15 +29,15 @@ class FakeResponse:
 
 
 class FakeSupabase:
-    """Routes the same requests the app makes; keeps accounts, codes, sessions and workspace rows in memory."""
+    """Routes the same requests the app makes; keeps accounts, link tokens, sessions and workspace rows in memory."""
 
     def __init__(self, *, offline=False, confirm=True, resend_interval=60):
         self.offline = offline
         self.confirm = confirm
         self.resend_interval = resend_interval
         self.users = {}        # email -> {id, email, password, confirmed, metadata}
-        self.codes = {}        # email -> {code, type, used, expires}
-        self.mailbox = []      # what Supabase would e-mail
+        self.links = {}        # token_hash -> {email, type, used, expires}: the links Supabase e-mails
+        self.mailbox = []      # what Supabase would e-mail (the link carries the token)
         self.tokens = {}       # access token -> user id
         self.workspaces = {}   # user id -> data (private per account)
         self.throttle = {}
@@ -89,9 +90,9 @@ class FakeSupabase:
                 "created_at": "2026-01-01T00:00:00Z", "identities": [{"provider": "email"}]}
 
     def _issue(self, email, kind):
-        code = f"{100000 + self.count * 7 % 899999:06d}"
-        self.codes[email] = {"code": code, "type": kind, "used": False, "expires": time.time() + 3600}
-        self.mailbox.append({"to": email, "type": kind, "token": code})
+        token = secrets.token_hex(32)
+        self.links[token] = {"email": email, "type": kind, "used": False, "expires": time.time() + 3600}
+        self.mailbox.append({"to": email, "type": kind, "token": token})
         self.throttle[email] = time.time() + self.resend_interval
 
     def _limited(self, email):
@@ -120,15 +121,15 @@ class FakeSupabase:
         return FakeResponse(200, self._public(user))
 
     def _verify(self, body):
-        email = body["email"].lower()
-        entry = self.codes.get(email)
-        user = self.users.get(email)
-        valid = entry and not entry["used"] and entry["type"] == body["type"] and entry["code"] == str(body["token"]) \
-            and time.time() <= entry["expires"] and user
+        # POST /auth/v1/verify with a token hash from the e-mailed link: type "email" for sign-up, "recovery" for a reset
+        entry = self.links.get(str(body.get("token_hash") or ""))
+        wanted = {"email": "signup", "recovery": "recovery"}.get(body.get("type"))
+        user = self.users.get(entry["email"]) if entry else None
+        valid = bool(entry and user and wanted == entry["type"] and not entry["used"] and time.time() <= entry["expires"])
         if not valid:
             return FakeResponse(403, {"code": 403, "error_code": "otp_expired", "msg": "Token has expired or is invalid"})
         entry["used"] = True
-        if body["type"] == "signup":
+        if entry["type"] == "signup":
             user["confirmed"] = True
         return FakeResponse(200, self._session(user))
 
@@ -264,30 +265,44 @@ class TestConfiguration(unittest.TestCase):
         self.assertTrue(sb.DEFAULT_PUBLISHABLE_KEY.startswith("sb_publishable_"))
 
 
-class TestSignUpAndCodes(unittest.TestCase):
-    def test_sign_up_needs_a_code_and_the_code_signs_in_once(self):
+class TestSignUpAndLinks(unittest.TestCase):
+    def test_sign_up_needs_the_link_and_the_link_signs_in_once(self):
         client, fake = make_client()
         result = client.sign_up("  Ada Lovelace ", "ADA@school.edu", "Summer2026", role="student", roll_no="2026-AL-1")
-        self.assertTrue(result["needs_code"])
+        self.assertTrue(result["needs_confirmation"])
         self.assertIsNone(result["session"])
         self.assertEqual(fake.users["ada@school.edu"]["metadata"]["full_name"], "Ada Lovelace")
         self.assertEqual(fake.users["ada@school.edu"]["metadata"]["roll_no"], "2026-AL-1")
-        code = fake.mailbox[-1]["token"]
+        token = fake.mailbox[-1]["token"]
         with self.assertRaises(sb.CloudError) as wrong:
-            client.verify_signup("ada@school.edu", "000000" if code != "000000" else "111111")
-        self.assertIn("invalid or has expired", wrong.exception.message)
-        session = client.verify_signup("ada@school.edu", code)
+            client.verify_link("0" * 64, "signup")
+        self.assertIn("invalid, has expired, or has already been used", wrong.exception.message)
+        with self.assertRaises(sb.CloudError):
+            client.verify_link(token, "recovery")  # a sign-up link cannot be used as a reset
+        session = client.verify_link(token, "signup")
         self.assertEqual(session["user"]["role"], "student")
         self.assertEqual(session["user"]["roll_no"], "2026-AL-1")
+        self.assertTrue(fake.users["ada@school.edu"]["confirmed"])
         with self.assertRaises(sb.CloudError):
-            client.verify_signup("ada@school.edu", code)  # single use
+            client.verify_link(token, "signup")  # single use
 
-    def test_unconfirmed_sign_in_asks_for_the_code(self):
+    def test_link_must_be_a_token_and_a_known_type_before_any_request(self):
+        client, fake = make_client()
+        for token, kind in [("short", "signup"), ("bad token with spaces!!", "signup"), ("", "signup"),
+                            ("a" * 40, "magiclink"), ("a" * 40, "")]:
+            with self.subTest(token=token, kind=kind), self.assertRaises(sb.CloudError) as err:
+                client.verify_link(token, kind)
+            self.assertEqual(err.exception.code, "invalid_link")
+        self.assertEqual(fake.calls, [])
+
+    def test_unconfirmed_sign_in_says_to_open_the_link(self):
         client, _ = make_client()
         client.sign_up("Ada Lovelace", "ada@school.edu", "Summer2026")
         with self.assertRaises(sb.CloudError) as err:
             client.sign_in("ada@school.edu", "Summer2026")
-        self.assertTrue(err.exception.needs_code)
+        self.assertTrue(err.exception.needs_confirmation)
+        self.assertIn("confirmation link", err.exception.message)
+        self.assertNotIn("code", err.exception.message.lower())
 
     def test_validation_happens_before_any_request(self):
         client, fake = make_client()
@@ -314,12 +329,12 @@ class TestSignUpAndCodes(unittest.TestCase):
         client, fake = make_client()
         fake.users["taken@school.edu"] = {"id": "u9", "email": "taken@school.edu", "password": "x", "confirmed": True, "metadata": {}}
         result = client.sign_up("Someone", "taken@school.edu", "Summer2026")
-        self.assertTrue(result["needs_code"], "the form cannot be used to find out which addresses have accounts")
+        self.assertTrue(result["needs_confirmation"], "the form cannot be used to find out which addresses have accounts")
         self.assertEqual(fake.mailbox, [])
 
 
 class TestRecovery(unittest.TestCase):
-    def test_three_steps_change_the_password_only_after_the_code(self):
+    def test_the_reset_link_is_the_only_way_to_change_the_password(self):
         fake = FakeSupabase(resend_interval=0)
         client, _ = make_client(fake)
         fake.users["teacher@school.edu"] = {"id": "u1", "email": "teacher@school.edu", "password": "Old-Pass-1", "confirmed": True,
@@ -327,16 +342,16 @@ class TestRecovery(unittest.TestCase):
         client.request_reset("teacher@school.edu")
         client.request_reset("nobody@school.edu")
         self.assertEqual(len([m for m in fake.mailbox if m["to"] == "nobody@school.edu"]), 0)
-        code = fake.mailbox[-1]["token"]
+        token = fake.mailbox[-1]["token"]
         with self.assertRaises(sb.CloudError):
-            client.verify_recovery("teacher@school.edu", "000000" if code != "000000" else "111111")
+            client.verify_link("0" * 64, "recovery")
         self.assertEqual(fake.users["teacher@school.edu"]["password"], "Old-Pass-1")
-        session = client.verify_recovery("teacher@school.edu", code)
+        session = client.verify_link(token, "recovery")
         client.update_password(session, "New-Pass-2")
         self.assertEqual(fake.users["teacher@school.edu"]["password"], "New-Pass-2")
         self.assertEqual(client.sign_in("teacher@school.edu", "New-Pass-2")["user"]["name"], "Tia Teacher")
         with self.assertRaises(sb.CloudError):
-            client.verify_recovery("teacher@school.edu", code)  # used code
+            client.verify_link(token, "recovery")  # used link
 
     def test_reset_request_is_rate_limited(self):
         client, fake = make_client(FakeSupabase(resend_interval=60))
@@ -350,7 +365,7 @@ class TestRecovery(unittest.TestCase):
         client, fake = make_client(FakeSupabase(resend_interval=0))
         fake.users["teacher@school.edu"] = {"id": "u1", "email": "teacher@school.edu", "password": "Old-Pass-1", "confirmed": True, "metadata": {}}
         client.request_reset("teacher@school.edu")
-        session = client.verify_recovery("teacher@school.edu", fake.mailbox[-1]["token"])
+        session = client.verify_link(fake.mailbox[-1]["token"], "recovery")
         with self.assertRaisesRegex(sb.CloudError, "different"):
             client.update_password(session, "Old-Pass-1")
 

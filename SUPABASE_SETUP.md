@@ -1,19 +1,34 @@
-# Setting up cloud accounts and e-mail verification (Supabase + Resend)
+# Setting up cloud accounts and e-mail links (Supabase + Resend)
 
-Apex Grade Studio's web app creates accounts in **Supabase Auth**. Supabase stores the accounts and the one-time
-codes, and sends the e-mails through **Resend** over SMTP. This guide takes you from an empty Supabase project to a
-working "forgot password → e-mailed code → new password" flow. Menu names in the Supabase dashboard change from time
-to time; if a label differs, search the dashboard for the field name given here.
+Apex Grade Studio creates accounts in **Supabase Auth**. Supabase stores the accounts and the one-time links, and sends
+the e-mails through **Resend** over SMTP. This guide takes you from an empty Supabase project to a working
+"create account → e-mailed link → signed in" and "forgot password → e-mailed link → new password" flow. Menu names in the
+Supabase dashboard change from time to time; if a label differs, search the dashboard for the field name given here.
 
 What you will need: a Supabase account, a Resend account with a **verified domain** (the sender address must be on
 it), and about 30 minutes.
 
 > **Never** put the service-role key, an SMTP password or a Resend API key in `js/`, `index.html`, the repository or
-> a screenshot. The web app only uses the **project URL** and the **publishable key**.
+> a screenshot. The apps only use the **project URL** and the **publishable key**.
 
 ---
 
-## Quick start: make e-mail verification real (read this first)
+## How the e-mails work
+
+Nobody types a code. Each e-mail has one button that opens the app (the Streamlit app, once it is live) with a
+one-time link in the address:
+
+- **Sign-up:** "Welcome to Apex Grade Studio: confirm your sign-up". The button confirms the account and signs the
+  person in.
+- **Password reset:** "Reset your Apex Grade Studio password". The button opens the "Choose a new password" step.
+
+Each link works once and expires after one hour. The address of the app in these links is the project's **Site URL**
+(step 5), which the setup command takes from `APEX_SITE_URL`. The templates are in `supabase/templates/`; see
+[SUPABASE_EMAIL_TEMPLATES.md](SUPABASE_EMAIL_TEMPLATES.md).
+
+---
+
+## Quick start: make the e-mails real (read this first)
 
 Everything below the line "Manual steps" is done for you by one command. You only need to do three things once:
 a Resend account, one settings file, and one command.
@@ -24,10 +39,12 @@ a Resend account, one settings file, and one command.
 2. **Your Supabase project** (already created: project ref `gpzwbeeadxxnuanbcvav`).
 3. **Your Supabase database password** (chosen when the project was created; if you forgot it, reset it in the
    Supabase dashboard under *Project Settings → Database*). The setup asks for it when it creates the tables.
-4. **A domain you own** (for example `apex.edu`). Resend only delivers codes to other people from a domain you have
-   verified. Without that, codes reach only the address of your Resend account.
+4. **A domain you own** (for example `apex.edu`). Resend only delivers e-mail to other people from a domain you have
+   verified. Without that, e-mail reaches only the address of your Resend account.
+5. **The address of the Streamlit app**, once it is live (for example `https://apex-grade-studio.streamlit.app`).
+   Until then, use `http://localhost:3000` while testing the web app on your computer.
 
-### Step 1: set up Resend (sends the six-digit codes)
+### Step 1: set up Resend (sends the confirmation and reset e-mails)
 
 1. Create an account at https://resend.com.
 2. **Domains → Add Domain**, enter your domain, and add the DNS records Resend shows at your domain's DNS host
@@ -42,13 +59,14 @@ Create the file `supabase/.env` in this project folder. It is git-ignored, so it
 ```
 RESEND_API_KEY=re_paste_your_key_here
 APEX_SENDER_EMAIL=no-reply@yourdomain.edu
-APEX_SITE_URL=http://localhost:3000
+APEX_SITE_URL=https://apex-grade-studio.streamlit.app
 ```
 
 * `APEX_SENDER_EMAIL` must be an address on the domain you verified in Step 1.
-* `APEX_SITE_URL` is the address people open the app at. Use `http://localhost:3000` while testing on your computer.
-  For a public site, use its HTTPS address (for example `https://grades.yourdomain.edu`), and set the same value on
-  the hosting provider.
+* `APEX_SITE_URL` is the address the e-mail buttons open. Use the **Streamlit app's** address once it is live (the
+  same address you give your users). While testing on your computer, use `http://localhost:3000`.
+  It must start with `https://` (http is accepted only for localhost). The setup also sets it on the hosting
+  provider (step 9).
 
 ### Step 3: run the one command
 
@@ -64,9 +82,9 @@ The command runs these steps in order and stops at the first one that fails:
 | 1. Log in | Opens your browser to sign in to Supabase. | Approve the login in the browser. |
 | 2. Link | Connects this folder to project `gpzwbeeadxxnuanbcvav`. | none |
 | 3. Tables and rules | Creates the `schools`, `memberships`, `subjects`, `grades`, `topics`, `schedules` and `workspaces` tables, with the security rules. | Your database password. |
-| 4. E-mail verification | Turns on confirmation by six-digit code, sets the codes to expire after one hour, sends mail through Resend, and installs the two e-mails. The CLI shows you the changes first. | Confirm the changes. |
+| 4. E-mail links | Turns on confirmation by e-mailed link, sets the links to expire after one hour, sends mail through Resend, and installs the two e-mails. The CLI shows you the changes first. | Confirm the changes. |
 | 5. Account deletion | Deploys the `delete-account` function. | none |
-| 6. Allowed address | Records `APEX_SITE_URL` as the allowed website. | none |
+| 6. Allowed address | Records `APEX_SITE_URL` as the Site URL and as the allowed website. | none |
 
 Preview without changing anything: `npm run setup:cloud -- --dry-run`.
 
@@ -75,13 +93,13 @@ run again safely.
 
 ### Step 4: test it with your own inbox
 
-1. Start the web app: `npm start`, then open http://localhost:3000.
-2. Click **Create Account**, enter your name and **your own e-mail address**, and choose a password.
-3. Open your inbox. The e-mail *"Your Apex Grade Studio verification code"* arrives within about a minute. Check the
-   spam folder too. It contains a six-digit code.
-4. Type the code into the app. You are signed in, and your workspace is saved in the cloud.
-5. Test the reset: sign out, click **Forgot Password?**, enter the same address, and enter the code from the e-mail
-   *"Your Apex Grade Studio Password Reset Code"*.
+1. Open the app (the Streamlit app once it is live; locally, `npm start` and http://localhost:3000).
+2. Click **Create Account**, enter your name and **your own e-mail address**, and choose a password. The page says a
+   confirmation link was sent.
+3. Open your inbox. The e-mail *"Welcome to Apex Grade Studio: confirm your sign-up"* arrives within about a minute.
+   Check the spam folder too. Click its button. The app opens signed in, and your workspace is saved in the cloud.
+4. Test the reset: sign out, click **Forgot Password?**, enter the same address and press **Send Reset Link**. Open the
+   e-mail *"Reset your Apex Grade Studio password"* and click its button. Choose a new password.
 
 ### If no e-mail arrives
 
@@ -89,8 +107,9 @@ run again safely.
 |---|---|---|
 | Nothing in the inbox or spam, after 5 minutes | Resend did not send it. | Resend dashboard → **Emails**: look for the message and its status. A "failed" status shows the reason. |
 | Resend says the sender is not allowed | The sender address is not on a verified domain. | Use an address on the domain verified in Step 1, set `APEX_SENDER_EMAIL` in `supabase/.env`, run `npm run setup:cloud` again. |
-| "Too many requests. Please wait …" | The 60-second wait between codes, or the hourly limit. | Wait, then request again. |
-| The code says "invalid or has expired" | Codes last one hour and work once. | Use **Send a new code**; the previous code stops working. |
+| "Too many requests. Please wait …" | The 60-second wait between e-mails, or the hourly limit. | Wait, then request again. |
+| "This link is invalid, has expired, or has already been used" | Links last one hour and work once. | Use **Send a new link** (or request a reset again); the previous link stops working. |
+| The button opens the app but not signed in, and the page says the link expired | The link was opened after an hour, or a second time. | Request a new e-mail. |
 | Supabase says "Error sending confirmation mail" | The SMTP settings were not accepted. | Run `npm run setup:cloud` again and read the message from step 4. |
 
 Supabase keeps a log of every authentication request: **Supabase Dashboard → Authentication → Logs**.
@@ -117,11 +136,11 @@ The sections below describe the same settings by hand. The one command above doe
 
 1. **Authentication → Sign In / Providers → Email**.
 2. Make sure **Email** is enabled, with password sign-in allowed.
-3. Keep **Confirm email** turned **on**. New accounts then prove they own their address with the code.
-   (The app also works with it off: the new account is signed in straight away.)
-4. In the same section set **OTP length = 6** (the app expects 6 digits; change `otpLength` in
-   `js/supabase-config.js` if you choose another length).
-5. Set **OTP expiration = 3600 seconds** (one hour). The e-mail templates say "one hour", so keep these two in step.
+3. Keep **Confirm email** turned **on**. New accounts then prove they own their address by opening the e-mailed link.
+   (The apps also work with it off: the new account is signed in straight away.)
+4. In the same section, leave **OTP length = 6**. The e-mails carry a link, not a code, so no one types it; six is the
+   minimum Supabase accepts.
+5. Set **OTP expiration = 3600 seconds** (one hour). The e-mails say "one hour", so keep these two in step.
 
 ## 3. Copy the project URL and the publishable key
 
@@ -149,8 +168,7 @@ Open `js/supabase-config.js` and fill in the two values:
 ```js
 window.APEX_SUPABASE_CONFIG = {
   url: 'https://abcdefghijklmnop.supabase.co',
-  publishableKey: 'sb_publishable_xxxxxxxxxxxxxxxx',
-  otpLength: 6
+  publishableKey: 'sb_publishable_xxxxxxxxxxxxxxxx'
 };
 ```
 
@@ -158,29 +176,33 @@ These values are public by design (anyone who opens the page can see them). Acce
 row rules and by its auth checks, not by hiding the key. If the app refuses the key with a "service-role" message,
 you copied the wrong key.
 
-Reload the app: the yellow "cloud accounts are not set up yet" banner should be gone.
+Reload the app: the yellow "cloud accounts are not set up yet" banner should be gone. The Streamlit app reads the same
+two values from its secrets (see [STREAMLIT_DEPLOY.md](STREAMLIT_DEPLOY.md)).
 
 ## 5. Set the Site URL and the redirect list
 
 1. **Authentication → URL Configuration**.
-2. **Site URL**: the address people open the app at. For local work `http://localhost:3000`; in production your
-   HTTPS address (for example `https://grades.apex.edu`).
-3. **Redirect URLs**: add every address the app runs at, including `http://localhost:3000` and your production address.
-   The app's e-mail codes do not need a redirect, but Supabase uses this list for any link it sends.
+2. **Site URL**: the address the e-mail buttons open. Use the **Streamlit app's** address once it is live (for example
+   `https://apex-grade-studio.streamlit.app`), and `http://localhost:3000` while testing locally. It must be the same
+   address as `APEX_SITE_URL`.
+3. **Redirect URLs**: add every address the apps run at, including `http://localhost:3000` and the Streamlit address.
+   The e-mail buttons open the Site URL directly, so they do not depend on this list.
 
 ## 6. Write the e-mail templates
 
 1. **Authentication → Emails → Templates**.
-2. Open **Reset password**. Set the subject to `Your Apex Grade Studio Password Reset Code` and paste the HTML from
-   [SUPABASE_EMAIL_TEMPLATES.md](SUPABASE_EMAIL_TEMPLATES.md), section 1. It must contain `{{ .Token }}`.
-3. Open **Confirm signup**. Set the subject to `Your Apex Grade Studio verification code` and paste section 2.
-4. Save both templates.
+2. Open **Reset password**. Set the subject to `Reset your Apex Grade Studio password` and paste the contents of
+   `supabase/templates/recovery.html`. It must contain `{{ .TokenHash }}`.
+3. Open **Confirm signup**. Set the subject to `Welcome to Apex Grade Studio: confirm your sign-up` and paste the
+   contents of `supabase/templates/confirmation.html`. It must contain `{{ .TokenHash }}`.
+4. Save both templates. [SUPABASE_EMAIL_TEMPLATES.md](SUPABASE_EMAIL_TEMPLATES.md) lists the exact links.
 
-The app never shows a code on screen for a cloud account. Codes arrive only in the inbox, as the templates say.
+The apps never ask for a code: the button in the e-mail does the work.
 
 ## 7. Turn on custom SMTP with Resend
 
-Supabase's built-in mail is for testing and is rate-limited. For real use, send through your own provider.
+Supabase's built-in mail is for testing and is rate-limited. For real use, send through your own provider. Supabase
+does not let you edit the e-mail templates until custom SMTP is on.
 
 **In Resend**
 
@@ -203,20 +225,24 @@ Supabase's built-in mail is for testing and is rate-limited. For real use, send 
 | Password | the Resend API key (`re_…`) from above |
 
 3. Save. Supabase then sends every account e-mail through Resend.
-4. **Authentication → Rate Limits**: check the e-mail rate limits. The defaults protect you from code spam; the app
-   also shows a 60-second wait between codes.
+4. **Authentication → Rate Limits**: check the e-mail rate limits. The defaults protect you from e-mail spam; the apps
+   also show a 60-second wait between requests.
 
-## 8. Test the recovery e-mail
+## 8. Test the e-mails with a real inbox
 
 Do this with a real inbox you own:
 
-1. Create a test account in the app (**Create Account**). Enter the code from the **Confirm signup** e-mail.
-2. Sign out. Click **Forgot Password?**, enter the test address and press **Send Verification Code**.
-   The message on screen is the same whatever address you type (that is deliberate).
-3. Open the e-mail. It must show the **Password Reset** subject and a six-digit code. Check spam if it is missing.
-4. Type the code. A wrong code shows "invalid or has expired". The right code opens **Choose a new password**.
+1. Create a test account in the app (**Create Account**). The page says a confirmation link was sent.
+2. Open the e-mail *"Welcome to Apex Grade Studio: confirm your sign-up"* and click its button. The app opens signed in,
+   with a blank workspace.
+3. Sign out. Click **Forgot Password?**, enter the test address and press **Send Reset Link**. The message on screen is
+   the same whatever address you type (that is deliberate).
+4. Open the e-mail *"Reset your Apex Grade Studio password"* and click its button. The **Choose a new password** step
+   opens.
 5. Set a new password (8+ characters, a letter and a number). You are returned to sign-in. Sign in with the new password.
-6. Check the result in **Resend → Emails** (delivered) and **Supabase → Authentication → Logs** if something failed.
+6. Click the same button a second time, or wait more than an hour and click it: the app says the link is invalid, has
+   expired, or has already been used.
+7. Check the result in **Resend → Emails** (delivered) and **Supabase → Authentication → Logs** if something failed.
 
 If the e-mail never arrives: confirm the domain is verified in Resend, the sender matches it, and the SMTP settings
 match the table above. Use **Authentication → Logs** to see the reason Supabase reported.
@@ -231,7 +257,7 @@ npm install -g supabase            # or: npx supabase ...
 supabase login
 supabase link --project-ref abcdefghijklmnop
 supabase functions deploy delete-account
-supabase secrets set APP_ORIGIN=https://grades.apex.edu
+supabase secrets set APP_ORIGIN=https://apex-grade-studio.streamlit.app
 ```
 
 `APP_ORIGIN` restricts which web address may call the function. Use the same address as your Site URL. The
@@ -255,6 +281,7 @@ Run the automated tests (they never send e-mail and never call Supabase):
 npm test           # grading engine, cloud-account logic with a fake Supabase, CLI
 npm run test:ui    # the real index.html in a DOM, with the same fake Supabase
 npm run test:app   # Streamlit edition and backend (needs requirements.txt)
+npm run test:db    # the database schema and its security rules (test_school_schema.js)
 ```
 
 ## 11. Deploy
@@ -263,15 +290,16 @@ Any static HTTPS host works (for example Netlify, Cloudflare Pages or your schoo
 the files `index.html`, `css/`, and `js/` (including `js/vendor/`). Before publishing:
 
 1. Set `js/supabase-config.js` to the production project's URL and publishable key.
-2. Set the Site URL and Redirect URLs to the production address (step 5).
+2. Set the Site URL and Redirect URLs to the production address (step 5). The e-mail buttons open the Site URL.
 3. Deploy the Edge Function and set `APP_ORIGIN` to the production address (step 9).
-4. Check that the page loads without the yellow banner, then run one sign-up, one reset and one sign-in.
+4. Check that the page loads without the yellow banner, then run one sign-up (with its e-mailed link), one reset and one
+   sign-in.
 
 ## 12. No local or demo accounts
 
-Earlier builds kept accounts in each browser and included demo logins. Those are removed: the app has no local
-account, no demo login and no sample data. Every account is a Supabase account, created with a six-digit code sent to
-the owner's inbox. Accounts from older browser-only builds were never uploaded and cannot be recovered by this app.
+Earlier builds kept accounts in each browser and included demo logins. Those are removed: the apps have no local
+account, no demo login and no sample data. Every account is a Supabase account, confirmed by the link sent to the
+owner's inbox. Accounts from older browser-only builds were never uploaded and cannot be recovered by this app.
 
 ## 13. Where the data lives
 
@@ -281,13 +309,13 @@ same account sees the same data on any browser. Deleting the account also delete
 
 ## 14. Security notes (read before going live)
 
-- **Codes** are one-time, expire, and are checked by Supabase. The app never stores a code and never shows one for a
-  cloud account.
+- **Links** are one-time, expire after one hour, and are checked by Supabase. The app reads the token from the address
+  and clears the address bar at once, so it is not left on screen or in the browser history.
 - **Enumeration:** the reset and sign-up answers are the same whether or not an address has an account.
 - **Remember this device:** when ticked, the session is kept in the browser's storage; when not, it lives in this tab only.
 - **Passwords:** cloud passwords travel to Supabase over HTTPS and are stored there, never in the app or in
   the browser's storage (session only). There are no local accounts.
 - **Roles** (Faculty, Student, Administrator) are self-declared labels that shape the screens. They are **not** an
   access-control boundary: the gradebook is in the browser, so anyone with the device can read it.
-- **Rate limits** come from Supabase (send and sign-in limits) and from the 60-second wait between codes.
+- **Rate limits** come from Supabase (send and sign-in limits) and from the 60-second wait between e-mails.
 - **CAPTCHA** is not enabled. If sign-up is abused, enable CAPTCHA in Supabase's auth settings.

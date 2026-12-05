@@ -1,10 +1,10 @@
 /**
- * Tests for the cloud accounts (js/cloud-auth.js), the account router (js/account.js) and the local-account
- * upgrade. Supabase is replaced by fake-supabase.js, which follows Supabase Auth's rules but sends no e-mail:
- * codes are read from its mailbox, the way a person reads their inbox. Nothing here touches the network.
+ * Tests for the cloud accounts (js/cloud-auth.js) and the account router (js/account.js). Supabase is replaced by
+ * fake-supabase.js, which follows Supabase Auth's rules but sends no e-mail: the e-mailed links are read from its
+ * mailbox, the way a person opens the link in their inbox. Nothing here touches the network.
  *
  * The real Supabase project and the real SMTP provider can only be tested with your own project; see
- * SUPABASE_SETUP.md ("Test the recovery e-mail").
+ * SUPABASE_SETUP.md ("Test the e-mail links").
  */
 
 const assert = require('assert');
@@ -17,13 +17,17 @@ global.Account = require('./js/account.js');
 const { StorageManager, CloudAuth, Account } = global;
 const config = { url: 'https://demo-project.supabase.co', publishableKey: 'sb_publishable_test_key' };
 
+// A link that was never sent: it is well formed, so it reaches the provider and is refused there.
+const UNKNOWN_LINK = '0'.repeat(64);
+
 function connect(api = createFakeSupabase(), extra = {}) {
   const result = CloudAuth.init({ config: { ...config, ...extra }, createClient: api.createClient });
   assert.strictEqual(result.configured, true, result.error);
   return api;
 }
 
-function lastCode(api, email, type) {
+// The token_hash of the newest e-mailed link of this kind ('signup' or 'recovery')
+function lastLink(api, email, type) {
   const mails = api.mailbox.filter((m) => m.to === email && (!type || m.type === type));
   assert.ok(mails.length > 0, `no ${type || ''} e-mail was sent to ${email}`);
   return mails[mails.length - 1].token;
@@ -72,6 +76,21 @@ function makeStore() {
     console.log('✓ Configuration: only the URL and the publishable key are accepted; a service-role key is refused.');
   }
 
+  // ---------------------------------------------------------------- the e-mailed link is read the same way everywhere
+  {
+    const token = 'a'.repeat(64);
+    assert.deepStrictEqual(CloudAuth.linkFromQuery(`?token_hash=${token}&type=email`), { tokenHash: token, kind: 'email' }, 'sign-up link');
+    assert.deepStrictEqual(CloudAuth.linkFromQuery(`?token_hash=${token}&type=recovery`), { tokenHash: token, kind: 'recovery' }, 'reset link');
+    assert.strictEqual(CloudAuth.linkFromQuery(`?token_hash=${token}&type=signup`).kind, 'email', 'the signup alias is accepted');
+    assert.strictEqual(CloudAuth.linkFromQuery(`?token_hash=${token}&type=magiclink`), null, 'other link types are ignored');
+    assert.strictEqual(CloudAuth.linkFromQuery('?token_hash=short&type=email'), null, 'a short token is ignored');
+    assert.strictEqual(CloudAuth.linkFromQuery('?token_hash=%3Cscript%3E&type=email'), null, 'a token with unsafe characters is ignored');
+    assert.strictEqual(CloudAuth.linkFromQuery('?type=recovery'), null, 'a link without a token is ignored');
+    assert.strictEqual(CloudAuth.linkFromQuery(''), null, 'a page without a link does nothing');
+    assert.deepStrictEqual(Account.linkFromQuery(`?token_hash=${token}&type=email`), { tokenHash: token, kind: 'email' }, 'the account router reads links the same way');
+    console.log('✓ Links: the sign-up and reset links are read from the address; anything else is ignored.');
+  }
+
   // ---------------------------------------------------------------- disposable addresses are refused at sign-up
   {
     const api = connect();
@@ -95,40 +114,44 @@ function makeStore() {
     console.log('✓ Sign-up validation: name, e-mail, password rules and account type are checked before any request.');
   }
 
-  // ---------------------------------------------------------------- sign-up, confirmation, single-use codes
+  // ---------------------------------------------------------------- sign-up, confirmation link, single use
   {
     const api = connect();
     const reg = await CloudAuth.register({ name: '  Ann Lee  ', email: '  ANN@School.edu ', password: 'Summer2026', role: 'student', institution: 'Apex Academy', rollNo: '2026-AL-7', remember: true });
     assert.strictEqual(reg.success, true);
-    assert.strictEqual(reg.needsCode, true);
+    assert.strictEqual(reg.needsConfirmation, true);
     assert.strictEqual(reg.session, null, 'an unconfirmed account is never a session');
     assert.strictEqual(reg.email, 'ann@school.edu');
+    assert.match(reg.message, /^Welcome to Apex Grade Studio/, 'the answer is a welcome with a link, not a code');
     const stored = api.users.get('ann@school.edu');
     assert.strictEqual(stored.confirmed, false);
     assert.deepStrictEqual(stored.metadata, { full_name: 'Ann Lee', role: 'student', school: 'Apex Academy', roll_no: '2026-AL-7' });
-    const code = lastCode(api, 'ann@school.edu', 'signup');
-    assert.match(code, /^\d{6}$/);
+    const token = lastLink(api, 'ann@school.edu', 'signup');
+    assert.match(token, /^[0-9a-f]{64}$/, 'the e-mailed link carries a one-time token_hash');
 
-    assert.strictEqual((await CloudAuth.login({ email: 'ann@school.edu', password: 'Summer2026' })).needsCode, true, 'sign-in is refused until the code is confirmed');
-    const wrongCode = code === '123456' ? '654321' : '123456';
-    const wrong = await CloudAuth.verifySignupCode({ email: 'ann@school.edu', code: wrongCode });
+    assert.strictEqual((await CloudAuth.login({ email: 'ann@school.edu', password: 'Summer2026' })).needsConfirmation, true, 'sign-in is refused until the link is opened');
+    const wrong = await CloudAuth.verifySignupLink({ tokenHash: UNKNOWN_LINK });
     assert.strictEqual(wrong.success, false);
-    assert.match(wrong.error, /invalid or has expired/);
+    assert.match(wrong.error, /invalid, has expired, or has already been used/);
     assert.strictEqual(await CloudAuth.restore(), null);
 
-    const ok = await CloudAuth.verifySignupCode({ email: 'ann@school.edu', code });
+    const ok = await CloudAuth.verifySignupLink({ tokenHash: token });
     assert.strictEqual(ok.success, true);
     assert.strictEqual(ok.session.email, 'ann@school.edu');
     assert.strictEqual(ok.session.name, 'Ann Lee');
     assert.strictEqual(ok.session.role, 'student');
     assert.strictEqual(ok.session.rollNo, '2026-AL-7');
     assert.strictEqual(ok.session.provider, 'supabase');
-    assert.strictEqual((await CloudAuth.verifySignupCode({ email: 'ann@school.edu', code })).success, false, 'a confirmation code works once');
+    assert.strictEqual((await CloudAuth.verifySignupLink({ tokenHash: token })).success, false, 'a confirmation link works once');
+    assert.strictEqual((await CloudAuth.login({ email: 'ann@school.edu', password: 'Summer2026' })).success, true, 'after the link, sign-in works');
 
-    connect(createFakeSupabase());
+    // a sign-up link cannot reset a password; a new link inside the resend interval is refused by the provider
+    const boApi = connect(createFakeSupabase());
     await CloudAuth.register({ name: 'Bo Chen', email: 'bo@school.edu', password: 'Summer2026' });
-    assert.strictEqual((await CloudAuth.resendSignupCode('bo@school.edu')).success, false, 'a new code inside the interval is refused by the provider');
-    console.log('✓ Sign-up: the account is created unconfirmed, the e-mailed code confirms it once, wrong codes are refused.');
+    const boLink = lastLink(boApi, 'bo@school.edu', 'signup');
+    assert.strictEqual((await CloudAuth.verifyPasswordResetLink({ tokenHash: boLink })).success, false, 'a sign-up link cannot reset a password');
+    assert.strictEqual((await CloudAuth.resendSignupLink('bo@school.edu')).success, false, 'a new link inside the interval is refused by the provider');
+    console.log('✓ Sign-up: the account is created unconfirmed, the e-mailed link confirms it once, wrong links are refused.');
   }
 
   // ---------------------------------------------------------------- account enumeration and the three recovery steps
@@ -144,27 +167,27 @@ function makeStore() {
     assert.strictEqual(api.mailbox.filter((m) => m.to === 'nobody@school.edu').length, 0, 'no e-mail for an unknown address');
     assert.strictEqual((await CloudAuth.requestPasswordReset('not an email')).success, false);
 
-    // step 2: a wrong code is refused and nothing changes
-    const first = lastCode(api, 'teacher@school.edu', 'recovery');
-    const bad = await CloudAuth.verifyPasswordResetCode({ email: 'teacher@school.edu', code: first === '111111' ? '222222' : '111111' });
+    // step 2: a link that was never sent is refused and nothing changes
+    const first = lastLink(api, 'teacher@school.edu', 'recovery');
+    const bad = await CloudAuth.verifyPasswordResetLink({ tokenHash: UNKNOWN_LINK });
     assert.strictEqual(bad.success, false);
-    assert.match(bad.error, /invalid or has expired/);
+    assert.match(bad.error, /invalid, has expired, or has already been used/);
     assert.strictEqual(CloudAuth.pendingRecoveryEmail(), null);
 
-    // step 3 needs step 2: no code, no password change
+    // step 3 needs step 2: no link opened, no password change
     const early = await CloudAuth.completePasswordReset('New-Pass-2');
     assert.strictEqual(early.success, false);
     assert.strictEqual(early.needsVerification, true);
-    assert.strictEqual(api.users.get('teacher@school.edu').password, 'Old-Pass-1', 'the password never changes without a verified code');
+    assert.strictEqual(api.users.get('teacher@school.edu').password, 'Old-Pass-1', 'the password never changes without an opened link');
 
-    // an expired code is refused
-    api.expireCodes('teacher@school.edu');
-    assert.strictEqual((await CloudAuth.verifyPasswordResetCode({ email: 'teacher@school.edu', code: first })).success, false, 'expired');
+    // an expired link is refused
+    api.expireLinks('teacher@school.edu');
+    assert.strictEqual((await CloudAuth.verifyPasswordResetLink({ tokenHash: first })).success, false, 'an expired link is refused');
 
-    // a fresh code verifies; the recovery session cannot be used to sign in on reload
+    // a fresh link opens the reset; the recovery session cannot be used to sign in on reload
     await CloudAuth.requestPasswordReset('teacher@school.edu');
-    const fresh = lastCode(api, 'teacher@school.edu', 'recovery');
-    const verified = await CloudAuth.verifyPasswordResetCode({ email: 'teacher@school.edu', code: fresh });
+    const fresh = lastLink(api, 'teacher@school.edu', 'recovery');
+    const verified = await CloudAuth.verifyPasswordResetLink({ tokenHash: fresh });
     assert.strictEqual(verified.success, true);
     assert.strictEqual(CloudAuth.pendingRecoveryEmail(), 'teacher@school.edu');
     assert.strictEqual(await CloudAuth.restore(), null, 'a reload in the middle of a reset never signs the user in');
@@ -181,8 +204,8 @@ function makeStore() {
     assert.strictEqual(api.currentSession(), null, 'the recovery session is signed out');
     assert.strictEqual((await CloudAuth.login({ email: 'teacher@school.edu', password: 'Old-Pass-1' })).success, false, 'the old password no longer works');
     assert.strictEqual((await CloudAuth.login({ email: 'teacher@school.edu', password: 'New-Pass-2' })).success, true, 'the new password works');
-    assert.strictEqual((await CloudAuth.verifyPasswordResetCode({ email: 'teacher@school.edu', code: fresh })).success, false, 'a used code cannot be replayed');
-    console.log('✓ Recovery: identical answers for real and unknown addresses; wrong, expired and reused codes refused; password changes only after verification.');
+    assert.strictEqual((await CloudAuth.verifyPasswordResetLink({ tokenHash: fresh })).success, false, 'a used reset link cannot be replayed');
+    console.log('✓ Recovery: identical answers for real and unknown addresses; wrong, expired and reused links refused; password changes only after a link is opened.');
   }
 
   // ---------------------------------------------------------------- rate limits, network failure, cancel
@@ -204,7 +227,7 @@ function makeStore() {
     const cancelApi = connect(createFakeSupabase({ resendIntervalMs: 0 }));
     cancelApi.seedUser('cancel@school.edu', 'Cancel-Pass-1');
     await CloudAuth.requestPasswordReset('cancel@school.edu');
-    await CloudAuth.verifyPasswordResetCode({ email: 'cancel@school.edu', code: lastCode(cancelApi, 'cancel@school.edu', 'recovery') });
+    await CloudAuth.verifyPasswordResetLink({ tokenHash: lastLink(cancelApi, 'cancel@school.edu', 'recovery') });
     assert.ok(CloudAuth.pendingRecoveryEmail());
     await CloudAuth.cancelPasswordReset();
     assert.strictEqual(CloudAuth.pendingRecoveryEmail(), null);
@@ -299,14 +322,14 @@ function makeStore() {
     assert.strictEqual(typeof AuthManager, 'undefined', 'the local account module is gone');
     assert.strictEqual(typeof EmailService, 'undefined', 'there is no e-mail gateway in the browser');
 
-    // a new account is a cloud account and is confirmed with the e-mailed code
-    const fresh = await Account.signUp({ name: 'New Person', email: 'new.person@school.edu', password: 'Fresh-Pass-1', role: 'faculty', institution: 'Apex' });
-    assert.strictEqual(fresh.success, true);
-    assert.strictEqual(fresh.mode, Account.CLOUD);
-    assert.strictEqual(fresh.needsCode, true);
-    assert.strictEqual(fresh.user, null, 'not signed in until the code is confirmed');
-    const code = lastCode(api, 'new.person@school.edu', 'signup');
-    const confirmed = await Account.verifySignupCode({ email: 'new.person@school.edu', code });
+    // a new account is a cloud account and is confirmed by the e-mailed link
+    const created = await Account.signUp({ name: 'New Person', email: 'new.person@school.edu', password: 'Fresh-Pass-1', role: 'faculty', institution: 'Apex' });
+    assert.strictEqual(created.success, true);
+    assert.strictEqual(created.mode, Account.CLOUD);
+    assert.strictEqual(created.needsConfirmation, true);
+    assert.strictEqual(created.user, null, 'not signed in until the link is opened');
+    const token = lastLink(api, 'new.person@school.edu', 'signup');
+    const confirmed = await Account.verifySignupLink({ tokenHash: token });
     assert.strictEqual(confirmed.success, true);
     assert.strictEqual(confirmed.user.email, 'new.person@school.edu');
     console.log('✓ No demo or local accounts: the old demo login is refused and every account is a cloud account.');

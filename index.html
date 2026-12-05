@@ -780,8 +780,8 @@
               1. Module 1 (calculator.js): Support weighted GPAs, configurable grading scales
               (US 4.0, CBSE 10-point, UK Honours), and cohort analytics (mean, median, histogram).
               2. Module 2 (validator.js): Defensive parser handling CSV rosters and numerical bounds.
-              3. Module 3 (cloud-auth.js): Supabase accounts, e-mailed codes and multi-role access,
-              6-digit OTP verification, and password reset workflows.
+              3. Module 3 (cloud-auth.js): Supabase accounts, e-mailed confirmation and reset links,
+              multi-role access, and password reset workflows.
               4. Module 4 (Challenge Feature): O(N) detection of strongest & weakest subjects,
               computing score deficits and tailored 30-min recovery action plans."
             </div>
@@ -803,8 +803,8 @@
                 impossible scores (<code>obtained &gt; max</code>).</li>
               <li><strong>Password Complexity:</strong> Enforces minimum 8 characters, uppercase, numbers, and symbols
                 with live visual strength bars.</li>
-              <li><strong>6-Digit OTP Validation:</strong> Enforces exact matching, expiration timestamps, and
-                anti-replay guards.</li>
+              <li><strong>E-mailed Link Validation:</strong> Each confirmation or reset link is a single-use token
+                that expires after one hour and cannot be replayed.</li>
             </ul>
           </div>
 
@@ -1012,17 +1012,17 @@
             </div>
 
             <button type="submit" class="btn btn-primary" style="width: 100%; padding: 0.7rem;" id="signup-submit-btn">
-              Register & Request Security Code →
+              Create Account & Send Link →
             </button>
           </form>
         </div>
 
-        <!-- SUBPANEL 3: PASSWORD RECOVERY, STEP 1 OF 3 - REQUEST A CODE -->
+        <!-- SUBPANEL 3: PASSWORD RECOVERY, STEP 1 OF 2 - REQUEST A RESET LINK -->
         <div id="auth-sub-forgot" class="auth-subpanel" style="display: none;">
           <div style="text-align: center; margin-bottom: 1rem;">
             <div style="font-size: 2rem;">✉️</div>
             <h4 style="font-size: 1.1rem; font-weight: 800;">Reset your password</h4>
-            <p style="font-size: 0.8rem; color: var(--text-muted);">Step 1 of 3: enter the email address of your account.</p>
+            <p style="font-size: 0.8rem; color: var(--text-muted);">Step 1 of 2: enter the email address of your account. We e-mail you a reset link.</p>
           </div>
           <form id="forgot-form">
             <div class="form-group" style="margin-bottom: 1rem;">
@@ -1031,7 +1031,7 @@
                 autocomplete="username" maxlength="254" autocapitalize="none" spellcheck="false" required>
             </div>
             <button type="submit" class="btn btn-primary" style="width: 100%; padding: 0.7rem;" id="forgot-submit-btn">
-              Send Verification Code →
+              Send Reset Link →
             </button>
             <div style="text-align: center; margin-top: 1rem;">
               <a href="#" class="back-to-signin-link"
@@ -1040,49 +1040,33 @@
           </form>
         </div>
 
-        <!-- SUBPANEL 4: 6-DIGIT OTP VERIFICATION -->
+        <!-- SUBPANEL 4: CHECK YOUR EMAIL - sign-up or reset link (nothing to type) -->
         <div id="auth-sub-otp" class="auth-subpanel" style="display: none;">
           <div style="text-align: center; margin-bottom: 1rem;">
-            <div style="font-size: 2rem;">🔢</div>
-            <h4 style="font-size: 1.1rem; font-weight: 800;">Verify Security Code</h4>
+            <div style="font-size: 2rem;">📧</div>
+            <h4 style="font-size: 1.1rem; font-weight: 800;">Check your email</h4>
             <p style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.2rem;" id="otp-instruction-text">
-              Enter the 6-digit code dispatched to your email.
+              Open the link in the email we sent you.
             </p>
           </div>
 
-          <form id="otp-form">
-            <div class="otp-inputs-grid" id="otp-boxes-grid">
-              <input type="text" maxlength="1" class="otp-box" data-idx="0" inputmode="numeric"
-                autocomplete="one-time-code" autofocus>
-              <input type="text" maxlength="1" class="otp-box" data-idx="1" inputmode="numeric">
-              <input type="text" maxlength="1" class="otp-box" data-idx="2" inputmode="numeric">
-              <input type="text" maxlength="1" class="otp-box" data-idx="3" inputmode="numeric">
-              <input type="text" maxlength="1" class="otp-box" data-idx="4" inputmode="numeric">
-              <input type="text" maxlength="1" class="otp-box" data-idx="5" inputmode="numeric">
-            </div>
+          <div style="display: flex; gap: 0.5rem; justify-content: center; flex-wrap: wrap; margin-top: 0.85rem;">
+            <button type="button" class="btn btn-outline btn-sm" id="btn-resend-otp">📨 Send a new link</button>
+            <button type="button" class="btn btn-outline btn-sm" id="btn-otp-change-email">✏️ Change email</button>
+          </div>
 
-            <button type="submit" class="btn btn-primary" style="width: 100%; padding: 0.7rem;" id="otp-submit-btn">
-              Verify Security Code →
-            </button>
-
-            <div style="display: flex; gap: 0.5rem; justify-content: center; flex-wrap: wrap; margin-top: 0.85rem;">
-              <button type="button" class="btn btn-outline btn-sm" id="btn-resend-otp">📨 Send a new code</button>
-              <button type="button" class="btn btn-outline btn-sm" id="btn-otp-change-email">✏️ Change email</button>
-            </div>
-
-            <div style="text-align: center; margin-top: 1rem;">
-              <a href="#" class="back-to-signin-link"
-                style="font-size: 0.8rem; color: var(--text-muted); text-decoration: none;">← Cancel / Return</a>
-            </div>
-          </form>
+          <div style="text-align: center; margin-top: 1rem;">
+            <a href="#" class="back-to-signin-link"
+              style="font-size: 0.8rem; color: var(--text-muted); text-decoration: none;">← Back to sign in</a>
+          </div>
         </div>
 
-        <!-- SUBPANEL 5: PASSWORD RECOVERY, STEP 3 OF 3 - NEW PASSWORD -->
+        <!-- SUBPANEL 5: PASSWORD RECOVERY, STEP 2 OF 2 - NEW PASSWORD (after the reset link) -->
         <div id="auth-sub-reset" class="auth-subpanel" style="display: none;">
           <div style="text-align: center; margin-bottom: 1rem;">
             <div style="font-size: 2rem;">🔑</div>
             <h4 style="font-size: 1.1rem; font-weight: 800;">Choose a new password</h4>
-            <p style="font-size: 0.8rem; color: var(--text-muted);">Step 3 of 3: at least 8 characters, with a letter and a number.</p>
+            <p style="font-size: 0.8rem; color: var(--text-muted);">Step 2 of 2: at least 8 characters, with a letter and a number.</p>
           </div>
 
           <form id="reset-password-form">

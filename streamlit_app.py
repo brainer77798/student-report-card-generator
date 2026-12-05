@@ -5,7 +5,7 @@ Run locally:   streamlit run streamlit_app.py
 Deploy:        Streamlit Community Cloud -> main file `streamlit_app.py` (see README.md)
 
 Grading lives in app_backend.py; accounts and workspaces live in supabase_backend.py. This file is the UI:
-sign-in / sign-up with Supabase accounts and e-mail codes, role-aware navigation, student studio with Challenge diagnostics,
+sign-in / sign-up with Supabase accounts and e-mailed confirmation and reset links, role-aware navigation, student studio with Challenge diagnostics,
 class gradebook with cohort analytics, printable report cards, study tasks and admin settings.
 """
 
@@ -78,9 +78,9 @@ def init_state() -> None:
     defaults = {
         "user": None,               # the signed-in account (same as session["user"])
         "session": None,            # Supabase session: tokens, expiry and the account
-        "auth_step": "main",        # main | verify | reset_code | reset_new
+        "auth_step": "main",        # main | verify (waiting for the sign-up link) | reset_sent (waiting for the reset link) | reset_new
         "pending_email": "",
-        "resend_at": 0.0,           # epoch seconds before which a new code is not offered
+        "resend_at": 0.0,           # epoch seconds before which a new link is not offered
         "recovery_session": None,   # a verified reset: only used to choose the new password
         "class_data": None,
         "tasks": [],
@@ -235,14 +235,8 @@ def style_figure(fig: go.Figure, height: int) -> go.Figure:
 
 
 # =============================================================================
-# Authentication screens (Supabase accounts and e-mailed codes)
+# Authentication screens (Supabase accounts and e-mailed links)
 # =============================================================================
-
-def password_meter(password: str) -> None:
-    if password:
-        strength = ab.evaluate_password_strength(password)
-        st.progress(max(strength["score"], 1) / 4, text=f"Password strength: {strength['label']}")
-
 
 def start_verification(email: str, step: str) -> None:
     st.session_state.update(auth_step=step, pending_email=email)
@@ -261,8 +255,8 @@ def auth_screen() -> None:
     if step == "verify":
         auth_verify()
         return
-    if step == "reset_code":
-        auth_reset_code()
+    if step == "reset_sent":
+        auth_reset_sent()
         return
     if step == "reset_new":
         auth_reset_new()
@@ -276,6 +270,38 @@ def auth_screen() -> None:
         auth_forgot()
 
 
+def handle_link_landing() -> None:
+    """Opens an account from a link in an e-mail: ?token_hash=...&type=email (sign-up) or type=recovery (password reset).
+
+    Each link works once and expires after an hour. The address bar is cleared straight away, so the token does not
+    stay on screen or in the browser history. A sign-up link is ignored when someone is already signed in here.
+    """
+    params = st.query_params
+    token = str(params.get("token_hash", "") or "").strip()
+    kind = str(params.get("type", "") or "").strip().lower()
+    if not token and not kind:
+        return
+    st.query_params.clear()
+    if kind != "recovery" and st.session_state["user"]:
+        return
+    try:
+        session = get_cloud().verify_link(token, kind)
+    except sbk.CloudError as err:
+        flash("error", err.message)
+        return
+    if kind == "recovery":
+        st.session_state.update(recovery_session=session, auth_step="reset_new", pending_email=session["user"]["email"])
+        flash("success", "Your reset link is confirmed. Choose a new password below.")
+        return
+    log_in(session)
+
+
+def password_meter(password: str) -> None:
+    if password:
+        strength = ab.evaluate_password_strength(password)
+        st.progress(max(strength["score"], 1) / 4, text=f"Password strength: {strength['label']}")
+
+
 def auth_sign_in() -> None:
     with st.form("signin_form"):
         email = st.text_input("Email address", placeholder="you@school.edu", max_chars=254, key="si_email")
@@ -285,7 +311,7 @@ def auth_sign_in() -> None:
         try:
             session = get_cloud().sign_in(email, password)
         except sbk.CloudError as err:
-            if err.needs_code:
+            if err.needs_confirmation:
                 start_verification(get_cloud().normalize_email(email), "verify")
                 st.rerun()
             st.error(err.message)
@@ -323,75 +349,59 @@ def auth_sign_up() -> None:
 def auth_verify() -> None:
     email = st.session_state["pending_email"]
     st.subheader("Confirm your email address")
-    st.info(f"We e-mailed a {sbk.OTP_LENGTH}-digit code to {md(email)}. Enter it below. Check your spam folder if it does not arrive.")
-    with st.form("verify_form"):
-        code = st.text_input(f"{sbk.OTP_LENGTH}-digit code", max_chars=sbk.OTP_LENGTH, key="verify_code")
-        submitted = st.form_submit_button("Confirm", type="primary")
-    if submitted:
-        try:
-            session = get_cloud().verify_signup(email, code)
-        except sbk.CloudError as err:
-            st.error(err.message)
-            return
-        log_in(session)
-        st.rerun()
+    st.info(
+        f"Welcome to Apex Grade Studio! We've sent a confirmation link to {md(email)}. Open the link in that email "
+        "to finish creating your account. The link works once and expires after one hour. "
+        "Check your spam folder if it does not arrive."
+    )
     left = cooldown_left()
     resend_col, back_col = st.columns(2)
-    if resend_col.button(f"Send a new code{f' ({left}s)' if left else ''}", disabled=left > 0):
+    if resend_col.button(f"Send a new link{f' ({left}s)' if left else ''}", disabled=left > 0, key="verify_resend"):
         try:
             get_cloud().resend_signup(email)
         except sbk.CloudError as err:
             st.error(err.message)
         else:
             start_cooldown()
-            flash("success", "A new code was sent. The previous code no longer works.")
+            flash("success", "A new confirmation link was sent. The previous link no longer works.")
             st.rerun()
-    if back_col.button("Back to sign in"):
+    if back_col.button("Back to sign in", key="verify_back"):
         st.session_state.update(auth_step="main", pending_email="")
         st.rerun()
 
 
 def auth_forgot() -> None:
-    st.caption("Step 1 of 3: enter the email address of your account. The next message is the same whether or not the address has an account.")
+    st.caption("Enter the email address of your account. The next message is the same whether or not the address has an account.")
     with st.form("forgot_form"):
         email = st.text_input("Email address", placeholder="you@school.edu", max_chars=254, key="forgot_email")
-        submitted = st.form_submit_button("Send verification code", type="primary")
+        submitted = st.form_submit_button("Send reset link", type="primary")
     if submitted:
         try:
             get_cloud().request_reset(email)
         except sbk.CloudError as err:
             st.error(err.message)
             return
-        st.session_state.update(auth_step="reset_code", pending_email=get_cloud().normalize_email(email))
-        start_cooldown()
+        start_verification(get_cloud().normalize_email(email), "reset_sent")
         st.rerun()
 
 
-def auth_reset_code() -> None:
+def auth_reset_sent() -> None:
     email = st.session_state["pending_email"]
-    st.subheader("Step 2 of 3: enter your code")
-    st.info(f"{sbk.GENERIC_RESET_MESSAGE} Enter the {sbk.OTP_LENGTH}-digit code sent to {md(email)}.")
-    with st.form("reset_code_form"):
-        code = st.text_input(f"{sbk.OTP_LENGTH}-digit code", max_chars=sbk.OTP_LENGTH, key="reset_code_input")
-        submitted = st.form_submit_button("Check code", type="primary")
-    if submitted:
-        try:
-            session = get_cloud().verify_recovery(email, code)
-        except sbk.CloudError as err:
-            st.error(err.message)
-            return
-        st.session_state.update(recovery_session=session, auth_step="reset_new")
-        st.rerun()
+    st.subheader("Reset your password")
+    st.info(
+        f"{sbk.GENERIC_RESET_MESSAGE} The link works once and expires after one hour. "
+        f"Check the inbox for {md(email)} and your spam folder."
+    )
     left = cooldown_left()
     resend_col, back_col = st.columns(2)
-    if resend_col.button(f"Send a new code{f' ({left}s)' if left else ''}", disabled=left > 0, key="reset_resend"):
+    if resend_col.button(f"Send a new link{f' ({left}s)' if left else ''}", disabled=left > 0, key="reset_resend"):
         try:
             get_cloud().request_reset(email)
         except sbk.CloudError as err:
             st.error(err.message)
         else:
             start_cooldown()
-            flash("success", "A new code was sent. The previous code no longer works.")
+            flash("success", "A new reset link was sent. The previous link no longer works.")
             st.rerun()
     if back_col.button("Back to sign in", key="reset_back"):
         st.session_state.update(auth_step="main", pending_email="", recovery_session=None)
@@ -399,7 +409,7 @@ def auth_reset_code() -> None:
 
 
 def auth_reset_new() -> None:
-    st.subheader("Step 3 of 3: choose a new password")
+    st.subheader("Choose a new password")
     session = st.session_state["recovery_session"]
     if not session:
         st.session_state.update(auth_step="main")
@@ -425,7 +435,6 @@ def auth_reset_new() -> None:
         get_cloud().sign_out(session)
         st.session_state.update(auth_step="main", pending_email="", recovery_session=None)
         st.rerun()
-
 
 
 def student_picker(key: str) -> Optional[int]:
@@ -1011,6 +1020,7 @@ def sidebar(user: Dict[str, Any]) -> str:
 
 def main() -> None:
     init_state()
+    handle_link_landing()  # a link from an e-mail signs the account in (or opens the new-password step) first
     ensure_session()
     if not st.session_state["user"]:
         auth_screen()

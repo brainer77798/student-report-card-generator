@@ -2,7 +2,8 @@
  * Accounts for Apex Grade Studio (js/account.js).
  *
  * Every account is a real cloud account (Supabase Auth). The screens talk only to this module; it adds no
- * behaviour of its own beyond naming the calls the screens make. There is no local or demo account.
+ * behaviour of its own beyond naming the calls the screens make. There is no local or demo account. Accounts
+ * are confirmed and passwords reset by the link in the e-mail, never by a code typed into the app.
  */
 
 const Account = (() => {
@@ -21,12 +22,12 @@ const Account = (() => {
     return cloudCall(CloudAuth.register(details)).then((res) => Object.assign(res, { user: res.session || null }));
   }
 
-  function verifySignupCode({ email, code, remember = true }) {
-    return cloudCall(CloudAuth.verifySignupCode({ email, code, remember })).then((res) => Object.assign(res, { user: res.session || null }));
+  function verifySignupLink({ tokenHash, remember = true }) {
+    return cloudCall(CloudAuth.verifySignupLink({ tokenHash, remember })).then((res) => Object.assign(res, { user: res.session || null }));
   }
 
-  function resendSignupCode(email) {
-    return cloudCall(CloudAuth.resendSignupCode(email));
+  function resendSignupLink(email) {
+    return cloudCall(CloudAuth.resendSignupLink(email));
   }
 
   function requestReset(email) {
@@ -34,8 +35,8 @@ const Account = (() => {
     return cloudCall(CloudAuth.requestPasswordReset(email));
   }
 
-  function verifyResetCode({ email, code }) {
-    return cloudCall(CloudAuth.verifyPasswordResetCode({ email, code }));
+  function verifyResetLink({ tokenHash }) {
+    return cloudCall(CloudAuth.verifyPasswordResetLink({ tokenHash }));
   }
 
   function completeReset({ password }) {
@@ -61,10 +62,11 @@ const Account = (() => {
     CLOUD,
     signIn,
     signUp,
-    verifySignupCode,
-    resendSignupCode,
+    linkFromQuery: (search) => CloudAuth.linkFromQuery(search),
+    verifySignupLink,
+    resendSignupLink,
     requestReset,
-    verifyResetCode,
+    verifyResetLink,
     completeReset,
     changeCloudPassword,
     deleteCloudAccount,

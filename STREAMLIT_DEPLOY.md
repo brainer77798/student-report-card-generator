@@ -1,8 +1,8 @@
 # Deploying the Streamlit app (Streamlit Community Cloud)
 
 The hosted app is the Streamlit edition. It signs people in through the same Supabase project as the web app, sends
-their codes by e-mail through Supabase, and saves each account's workspace in Supabase. Nothing secret is needed on
-Streamlit Cloud.
+their confirmation and reset **links** by e-mail through Supabase, and saves each account's workspace in Supabase.
+Nothing secret is needed on Streamlit Cloud.
 
 ## 1. The app settings to enter
 
@@ -25,11 +25,16 @@ The hosted app uses the Supabase project `gpzwbeeadxxnuanbcvav`. Before the firs
 
 1. **The tables.** Run `supabase/schema.sql` once in the SQL Editor, or run `npm run setup:cloud` from a computer with
    Node.js. The app shows "The workspaces table is not set up yet" until this is done.
-2. **The e-mail templates.** Both the *Confirm signup* and *Reset password* templates must contain `{{ .Token }}`, the
-   six-digit code. The text is in `SUPABASE_EMAIL_TEMPLATES.md`. A link-only template means no code arrives.
-3. **Email settings.** Email confirmation on, a six-digit code, one-hour expiry (see `SUPABASE_SETUP.md`).
+2. **The Site URL is the Streamlit address.** The buttons in the e-mails open the project's Site URL, so set it to the
+   address of this app once Streamlit gives it to you (for example `https://apex-grade-studio.streamlit.app`):
+   **Authentication → URL Configuration → Site URL** (SUPABASE_SETUP.md, step 5). Run `npm run setup:cloud` with
+   `APEX_SITE_URL` set to the same address, or change both by hand.
+3. **The e-mail templates.** The *Confirm signup* and *Reset password* templates must contain `{{ .TokenHash }}` in
+   their links. The HTML is `supabase/templates/confirmation.html` and `supabase/templates/recovery.html`; see
+   `SUPABASE_EMAIL_TEMPLATES.md`. A template without the link does nothing when clicked.
+4. **Email settings.** Email confirmation on, one-hour expiry, and custom SMTP through Resend (see `SUPABASE_SETUP.md`).
 
-Redirect addresses do not matter for the code flows the Streamlit app uses.
+The e-mail links open the Site URL, so the Redirect URLs list does not change what the Streamlit app does.
 
 ## 3. Secrets (optional)
 
@@ -48,9 +53,12 @@ servers instead.
 
 1. Open the app's address. The sign-in screen has no demo login and no demo text.
 2. **Create Account** with your own e-mail address and a password of 8 or more characters with a letter and a number.
-3. The six-digit code arrives by e-mail (check spam). Enter it. Your workspace opens blank.
+   The page says a confirmation link was sent.
+3. Open the e-mail *"Welcome to Apex Grade Studio: confirm your sign-up"* (check spam) and click its button. The app
+   opens signed in, and your workspace opens blank.
 4. Open **Class Gradebook**, add a student, and reload the page. Sign in again, and the student is still there.
-5. **Forgot Password** with the same address: the code arrives, and you can set a new password.
+5. **Forgot Password** with the same address, then open the e-mail *"Reset your Apex Grade Studio password"* and click
+   its button. Choose a new password, then sign in with it.
 
 ## 5. Updating the hosted app
 
