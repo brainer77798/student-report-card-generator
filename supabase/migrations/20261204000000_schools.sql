@@ -6,8 +6,9 @@
 --   2. Students join with the school code (join_school). A code only ever points at a school that has an administrator.
 --   3. Nothing is seeded: a new school and a new student start empty. Grades, subjects, topics and schedules exist only
 --      when an administrator (or the student, for their own grades) saves them.
---   4. Row-level security: an administrator reads and writes everything in their school; a student reads their own
---      grades and the school's shared subjects, topics and schedules, and writes nothing that the school shares.
+--   4. Row-level security: administrators and approved teachers write the school's subjects, grades, topics and
+--      schedules; a student reads their own grades and the school's shared data and writes nothing the school shares;
+--      only an administrator approves teachers or removes members; a pending teacher sees nothing until approved.
 --   5. Changes are pushed to students live through Supabase Realtime (the publication at the end of this file).
 --
 -- Run with:  npm run setup:cloud   (see SUPABASE_SETUP.md)  or paste into the SQL Editor.
@@ -26,10 +27,13 @@ create table if not exists public.schools (
 create table if not exists public.memberships (
   user_id    uuid primary key references auth.users (id) on delete cascade,
   school_id  uuid not null references public.schools (id) on delete cascade,
-  role       text not null check (role in ('admin', 'student')),
+  role       text not null check (role in ('admin', 'teacher', 'student')),
+  -- teachers join as 'pending' and see nothing from the school until an administrator approves them
+  status     text not null default 'active' check (status in ('pending', 'active')),
   full_name  text not null check (char_length(full_name) between 2 and 120),
   roll_no    text not null default '' check (char_length(roll_no) <= 40),
-  joined_at  timestamptz not null default now()
+  joined_at  timestamptz not null default now(),
+  check (role <> 'admin' or status = 'active')
 );
 create index if not exists memberships_school_idx on public.memberships (school_id);
 
@@ -88,14 +92,21 @@ create index if not exists schedules_school_idx on public.schedules (school_id);
 -- Helpers used by the policies (security definer: they read memberships without re-triggering its own policies)
 -- ---------------------------------------------------------------------------------------------------------------
 
+-- The school of the signed-in account, once its membership is active (a pending teacher has none yet).
 create or replace function public.my_school() returns uuid
 language sql stable security definer set search_path = public as $$
-  select school_id from public.memberships where user_id = auth.uid()
+  select school_id from public.memberships where user_id = auth.uid() and status = 'active'
 $$;
 
 create or replace function public.am_admin() returns boolean
 language sql stable security definer set search_path = public as $$
-  select exists (select 1 from public.memberships where user_id = auth.uid() and role = 'admin')
+  select exists (select 1 from public.memberships where user_id = auth.uid() and role = 'admin' and status = 'active')
+$$;
+
+-- Administrators and approved teachers manage the school's subjects, grades, topics and schedules.
+create or replace function public.can_teach() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.memberships where user_id = auth.uid() and role in ('admin', 'teacher') and status = 'active')
 $$;
 
 -- A school always keeps at least one administrator.
@@ -125,7 +136,7 @@ declare
   student_school uuid;
 begin
   select school_id, max_marks into subject_school, subject_max from public.subjects where id = new.subject_id;
-  select school_id into student_school from public.memberships where user_id = new.student_id and role = 'student';
+  select school_id into student_school from public.memberships where user_id = new.student_id and role = 'student' and status = 'active';
   if subject_school is distinct from new.school_id or student_school is distinct from new.school_id then
     raise exception 'The student and the subject must belong to this school.';
   end if;
@@ -172,12 +183,13 @@ begin
 end;
 $$;
 
-create or replace function public.join_school(p_code text, p_full_name text, p_roll_no text)
-returns table (school_id uuid, school_name text)
+create or replace function public.join_school(p_code text, p_full_name text, p_role text, p_roll_no text)
+returns table (school_id uuid, school_name text, membership_status text)
 language plpgsql security definer set search_path = public as $$
 declare
   found_id uuid;
   found_name text;
+  new_status text;
 begin
   if auth.uid() is null then
     raise exception 'Sign in first.';
@@ -185,15 +197,49 @@ begin
   if exists (select 1 from public.memberships where user_id = auth.uid()) then
     raise exception 'This account already belongs to a school.';
   end if;
+  if p_role not in ('student', 'teacher') then
+    raise exception 'Choose student or teacher.';
+  end if;
   select s.id, s.name into found_id, found_name from public.schools s
     where s.code = upper(trim(coalesce(p_code, '')))
       and exists (select 1 from public.memberships m where m.school_id = s.id and m.role = 'admin');
   if found_id is null then
     raise exception 'That school code does not exist, or its school has no administrator yet.';
   end if;
-  insert into public.memberships (user_id, school_id, role, full_name, roll_no)
-    values (auth.uid(), found_id, 'student', trim(coalesce(p_full_name, '')), trim(coalesce(p_roll_no, '')));
-  return query select found_id, found_name;
+  -- students start at once; teachers wait for an administrator to approve them
+  new_status := case when p_role = 'student' then 'active' else 'pending' end;
+  insert into public.memberships (user_id, school_id, role, status, full_name, roll_no)
+    values (auth.uid(), found_id, p_role, new_status, trim(coalesce(p_full_name, '')), trim(coalesce(p_roll_no, '')));
+  return query select found_id, found_name, new_status;
+end;
+$$;
+
+-- Administrators approve pending teachers, and remove students or teachers. Nobody else can change membership.
+create or replace function public.approve_member(p_user_id uuid)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not public.am_admin() then
+    raise exception 'Only the administrator can approve people.';
+  end if;
+  update public.memberships set status = 'active'
+    where user_id = p_user_id and school_id = public.my_school() and role = 'teacher' and status = 'pending';
+  if not found then
+    raise exception 'No pending teacher with that id in this school.';
+  end if;
+end;
+$$;
+
+create or replace function public.remove_member(p_user_id uuid)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not public.am_admin() then
+    raise exception 'Only the administrator can remove people.';
+  end if;
+  delete from public.memberships
+    where user_id = p_user_id and school_id = public.my_school() and role <> 'admin';
+  if not found then
+    raise exception 'No removable member with that id in this school.';
+  end if;
 end;
 $$;
 
@@ -216,42 +262,41 @@ create policy "schools: members read their school" on public.schools
 -- memberships: everyone sees their own row; an administrator sees their school's members and can remove students
 drop policy if exists "memberships: read own, admins read school" on public.memberships;
 drop policy if exists "memberships: read own, school sees its administrators, admins read school" on public.memberships;
-create policy "memberships: read own, school sees its administrators, admins read school" on public.memberships
+drop policy if exists "memberships: read own, staff read the school" on public.memberships;
+create policy "memberships: read own, staff read the school" on public.memberships
   for select to authenticated using (
     user_id = auth.uid()
-    or (school_id = public.my_school() and (role = 'admin' or public.am_admin()))
+    or (school_id = public.my_school() and (role = 'admin' or public.can_teach()))
   );
 
-drop policy if exists "memberships: admins remove students" on public.memberships;
-create policy "memberships: admins remove students" on public.memberships
-  for delete to authenticated using (school_id = public.my_school() and public.am_admin() and role = 'student');
+-- deletions go through remove_member() (administrator only); no direct delete policy is needed
 
 -- subjects, topics, schedules: the school reads; administrators write
 drop policy if exists "subjects: school reads" on public.subjects;
 create policy "subjects: school reads" on public.subjects for select to authenticated using (school_id = public.my_school());
-drop policy if exists "subjects: admins write" on public.subjects;
-create policy "subjects: admins write" on public.subjects for all to authenticated
-  using (school_id = public.my_school() and public.am_admin()) with check (school_id = public.my_school() and public.am_admin());
+drop policy if exists "subjects: staff write" on public.subjects;
+create policy "subjects: staff write" on public.subjects for all to authenticated
+  using (school_id = public.my_school() and public.can_teach()) with check (school_id = public.my_school() and public.can_teach());
 
 drop policy if exists "topics: school reads" on public.topics;
 create policy "topics: school reads" on public.topics for select to authenticated using (school_id = public.my_school());
-drop policy if exists "topics: admins write" on public.topics;
-create policy "topics: admins write" on public.topics for all to authenticated
-  using (school_id = public.my_school() and public.am_admin()) with check (school_id = public.my_school() and public.am_admin());
+drop policy if exists "topics: staff write" on public.topics;
+create policy "topics: staff write" on public.topics for all to authenticated
+  using (school_id = public.my_school() and public.can_teach()) with check (school_id = public.my_school() and public.can_teach());
 
 drop policy if exists "schedules: school reads" on public.schedules;
 create policy "schedules: school reads" on public.schedules for select to authenticated using (school_id = public.my_school());
-drop policy if exists "schedules: admins write" on public.schedules;
-create policy "schedules: admins write" on public.schedules for all to authenticated
-  using (school_id = public.my_school() and public.am_admin()) with check (school_id = public.my_school() and public.am_admin());
+drop policy if exists "schedules: staff write" on public.schedules;
+create policy "schedules: staff write" on public.schedules for all to authenticated
+  using (school_id = public.my_school() and public.can_teach()) with check (school_id = public.my_school() and public.can_teach());
 
 -- grades: administrators see and write the school's grades; a student sees only their own
 drop policy if exists "grades: admins all, students read own" on public.grades;
 create policy "grades: admins all, students read own" on public.grades for select to authenticated
-  using (school_id = public.my_school() and (public.am_admin() or student_id = auth.uid()));
-drop policy if exists "grades: admins write" on public.grades;
-create policy "grades: admins write" on public.grades for all to authenticated
-  using (school_id = public.my_school() and public.am_admin()) with check (school_id = public.my_school() and public.am_admin());
+  using (school_id = public.my_school() and (public.can_teach() or student_id = auth.uid()));
+drop policy if exists "grades: staff write" on public.grades;
+create policy "grades: staff write" on public.grades for all to authenticated
+  using (school_id = public.my_school() and public.can_teach()) with check (school_id = public.my_school() and public.can_teach());
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- Privileges: signed-in users only; nothing for anonymous visitors
@@ -261,14 +306,19 @@ revoke all on all tables in schema public from anon;
 revoke all on all functions in schema public from anon;
 grant usage on schema public to authenticated;
 grant select, insert, update, delete on public.subjects, public.grades, public.topics, public.schedules to authenticated;
-grant select, delete on public.memberships to authenticated;
+grant select on public.memberships to authenticated;
 grant select on public.schools to authenticated;
-revoke insert, update on public.memberships from authenticated;
+revoke insert, update, delete on public.memberships from authenticated;
 revoke insert, update, delete on public.schools from authenticated;
 revoke execute on function public.create_school(text, text) from public, anon;
-revoke execute on function public.join_school(text, text, text) from public, anon;
+revoke execute on function public.join_school(text, text, text, text) from public, anon;
+revoke execute on function public.approve_member(uuid) from public, anon;
+revoke execute on function public.remove_member(uuid) from public, anon;
 grant execute on function public.create_school(text, text) to authenticated;
-grant execute on function public.join_school(text, text, text) to authenticated;
+grant execute on function public.join_school(text, text, text, text) to authenticated;
+grant execute on function public.approve_member(uuid) to authenticated;
+grant execute on function public.remove_member(uuid) to authenticated;
+grant execute on function public.can_teach() to authenticated;
 grant execute on function public.my_school() to authenticated;
 grant execute on function public.am_admin() to authenticated;
 
