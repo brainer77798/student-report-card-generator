@@ -38,6 +38,8 @@ streamlit run streamlit_app.py
   Function that acts only on the caller's own account.
 - **Remember this device** keeps the session in the browser's storage. When it is off, the session ends with the browser tab.
 
+Hosting the Streamlit app on Streamlit Community Cloud: see **[STREAMLIT_DEPLOY.md](STREAMLIT_DEPLOY.md)**.
+
 Setup (Supabase project, e-mail templates, Resend SMTP, Edge Function): see **[SUPABASE_SETUP.md](SUPABASE_SETUP.md)**
 and the templates in **[SUPABASE_EMAIL_TEMPLATES.md](SUPABASE_EMAIL_TEMPLATES.md)**. Until the project URL and publishable
 key are set in `js/supabase-config.js`, the app says accounts are not set up and nobody can sign in.

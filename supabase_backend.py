@@ -63,12 +63,29 @@ def _is_service_role_key(key: str) -> bool:
         return False
 
 
+def _setting(name: str) -> str:
+    """Environment first, then Streamlit secrets (Streamlit Community Cloud's Secrets panel), then empty."""
+    value = os.environ.get(name, "").strip()
+    if value:
+        return value
+    try:
+        import streamlit as st
+
+        # st.secrets without a secrets file makes some Streamlit releases draw a warning box; probe silently first
+        probe = getattr(st.secrets, "load_if_toml_exists", None)
+        if callable(probe) and not probe():
+            return ""
+        return str(st.secrets.get(name, "") or "").strip()
+    except Exception:  # noqa: BLE001 - running outside Streamlit (tests, CLI): no secrets, use the defaults
+        return ""
+
+
 def configured_url() -> str:
-    return (os.environ.get("APEX_SUPABASE_URL") or DEFAULT_SUPABASE_URL).strip().rstrip("/")
+    return (_setting("APEX_SUPABASE_URL") or DEFAULT_SUPABASE_URL).rstrip("/")
 
 
 def configured_key() -> str:
-    return (os.environ.get("APEX_SUPABASE_PUBLISHABLE_KEY") or DEFAULT_PUBLISHABLE_KEY).strip()
+    return _setting("APEX_SUPABASE_PUBLISHABLE_KEY") or DEFAULT_PUBLISHABLE_KEY
 
 
 def describe_error(status: int, body: Any, fallback: str) -> CloudError:
