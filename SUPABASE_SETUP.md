@@ -13,6 +13,100 @@ it), and about 30 minutes.
 
 ---
 
+## Quick start: make e-mail verification real (read this first)
+
+Everything below the line "Manual steps" is done for you by one command. You only need to do three things once:
+a Resend account, one settings file, and one command.
+
+### What you need
+
+1. **Node.js 20 or newer** (`node --version`).
+2. **Your Supabase project** (already created: project ref `gpzwbeeadxxnuanbcvav`).
+3. **Your Supabase database password** (chosen when the project was created; if you forgot it, reset it in the
+   Supabase dashboard under *Project Settings → Database*). The setup asks for it when it creates the tables.
+4. **A domain you own** (for example `apex.edu`). Resend only delivers codes to other people from a domain you have
+   verified. Without that, codes reach only the address of your Resend account.
+
+### Step 1: set up Resend (sends the six-digit codes)
+
+1. Create an account at https://resend.com.
+2. **Domains → Add Domain**, enter your domain, and add the DNS records Resend shows at your domain's DNS host
+   (the DNS panel where you bought the domain). Wait until Resend shows the domain as **Verified** (this can take
+   a few minutes to a few hours).
+3. **API Keys → Create API Key**, choose *Sending access*, and copy the key. It starts with `re_`. You see it once.
+
+### Step 2: create the settings file
+
+Create the file `supabase/.env` in this project folder. It is git-ignored, so it stays on your computer:
+
+```
+RESEND_API_KEY=re_paste_your_key_here
+APEX_SENDER_EMAIL=no-reply@yourdomain.edu
+APEX_SITE_URL=http://localhost:3000
+```
+
+* `APEX_SENDER_EMAIL` must be an address on the domain you verified in Step 1.
+* `APEX_SITE_URL` is the address people open the app at. Use `http://localhost:3000` while testing on your computer.
+  For a public site, use its HTTPS address (for example `https://grades.yourdomain.edu`), and set the same value on
+  the hosting provider.
+
+### Step 3: run the one command
+
+```bash
+npm install
+npm run setup:cloud
+```
+
+The command runs these steps in order and stops at the first one that fails:
+
+| Step | What it does | What you may be asked |
+|---|---|---|
+| 1. Log in | Opens your browser to sign in to Supabase. | Approve the login in the browser. |
+| 2. Link | Connects this folder to project `gpzwbeeadxxnuanbcvav`. | none |
+| 3. Tables and rules | Creates the `schools`, `memberships`, `subjects`, `grades`, `topics`, `schedules` and `workspaces` tables, with the security rules. | Your database password. |
+| 4. E-mail verification | Turns on confirmation by six-digit code, sets the codes to expire after one hour, sends mail through Resend, and installs the two e-mails. The CLI shows you the changes first. | Confirm the changes. |
+| 5. Account deletion | Deploys the `delete-account` function. | none |
+| 6. Allowed address | Records `APEX_SITE_URL` as the allowed website. | none |
+
+Preview without changing anything: `npm run setup:cloud -- --dry-run`.
+
+If a step fails, the message says which one and why. Fix that, then run `npm run setup:cloud` again. Every step can be
+run again safely.
+
+### Step 4: test it with your own inbox
+
+1. Start the web app: `npm start`, then open http://localhost:3000.
+2. Click **Create Account**, enter your name and **your own e-mail address**, and choose a password.
+3. Open your inbox. The e-mail *"Your Apex Grade Studio verification code"* arrives within about a minute. Check the
+   spam folder too. It contains a six-digit code.
+4. Type the code into the app. You are signed in, and your workspace is saved in the cloud.
+5. Test the reset: sign out, click **Forgot Password?**, enter the same address, and enter the code from the e-mail
+   *"Your Apex Grade Studio Password Reset Code"*.
+
+### If no e-mail arrives
+
+| What you see | What it means | What to do |
+|---|---|---|
+| Nothing in the inbox or spam, after 5 minutes | Resend did not send it. | Resend dashboard → **Emails**: look for the message and its status. A "failed" status shows the reason. |
+| Resend says the sender is not allowed | The sender address is not on a verified domain. | Use an address on the domain verified in Step 1, set `APEX_SENDER_EMAIL` in `supabase/.env`, run `npm run setup:cloud` again. |
+| "Too many requests. Please wait …" | The 60-second wait between codes, or the hourly limit. | Wait, then request again. |
+| The code says "invalid or has expired" | Codes last one hour and work once. | Use **Send a new code**; the previous code stops working. |
+| Supabase says "Error sending confirmation mail" | The SMTP settings were not accepted. | Run `npm run setup:cloud` again and read the message from step 4. |
+
+Supabase keeps a log of every authentication request: **Supabase Dashboard → Authentication → Logs**.
+
+### Keep your keys safe
+
+* The setup never needs Supabase's **secret** key. Do not put it in any file.
+* Please rotate (replace) the secret key that was pasted into a chat earlier: *Project Settings → API Keys*.
+* `supabase/.env` holds the Resend key. It is git-ignored. Do not paste it into chats, screenshots or issues.
+
+---
+
+## Manual steps (what the command does, if you prefer the dashboard)
+
+The sections below describe the same settings by hand. The one command above does all of this for you.
+
 ## 1. Create the Supabase project
 
 1. Go to https://supabase.com, sign in and choose **New project**.

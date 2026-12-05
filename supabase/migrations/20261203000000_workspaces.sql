@@ -1,0 +1,36 @@
+-- Apex Grade Studio: one private workspace per account (students, marks, tasks).
+-- Run once: Supabase Dashboard -> SQL Editor -> New query -> paste -> Run. Safe to run again.
+
+create table if not exists public.workspaces (
+  user_id    uuid primary key references auth.users (id) on delete cascade,
+  data       jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.workspaces enable row level security;
+
+-- An account can read, create and change only its own row. Nobody else can see it.
+drop policy if exists "workspace: own row can be read" on public.workspaces;
+create policy "workspace: own row can be read" on public.workspaces
+  for select to authenticated using (auth.uid() = user_id);
+
+drop policy if exists "workspace: own row can be created" on public.workspaces;
+create policy "workspace: own row can be created" on public.workspaces
+  for insert to authenticated with check (auth.uid() = user_id);
+
+drop policy if exists "workspace: own row can be changed" on public.workspaces;
+create policy "workspace: own row can be changed" on public.workspaces
+  for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+-- Keep the row's timestamp current on every save.
+create or replace function public.touch_workspace() returns trigger
+language plpgsql as $$
+begin
+  new.updated_at := now();
+  return new;
+end;
+$$;
+
+drop trigger if exists workspaces_touch on public.workspaces;
+create trigger workspaces_touch before update on public.workspaces
+  for each row execute function public.touch_workspace();

@@ -40,3 +40,6 @@ venv/
 # Supabase CLI local state
 supabase/.branches/
 supabase/.temp/
+
+# Cloud setup secrets (read by scripts/setup-cloud.js; never commit)
+supabase/.env
