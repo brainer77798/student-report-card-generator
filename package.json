@@ -5,7 +5,7 @@
   "main": "js/app.js",
   "scripts": {
     "start": "node server.js",
-    "test:js": "node test_grade_calculator.js && node test_cloud_auth.js",
+    "test:js": "node test_grade_calculator.js && node test_cloud_auth.js && node test_verify.js",
     "test:py": "node scripts/run-python.js -m unittest test_grade_generator",
     "test": "npm run test:js && npm run test:py",
     "test:ui": "node test_web_ui.js",
@@ -15,7 +15,9 @@
     "cli": "node scripts/run-python.js grade_generator.py",
     "vendor:supabase": "node scripts/vendor-supabase.js",
     "setup:cloud": "node scripts/setup-cloud.js",
-    "test:db": "node test_school_schema.js"
+    "test:db": "node test_school_schema.js",
+    "sync:email-lists": "node scripts/sync-email-lists.js",
+    "verify": "node verify/cli.js"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.1",

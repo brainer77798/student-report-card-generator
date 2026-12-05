@@ -21,6 +21,8 @@ from typing import Any, Dict, Optional
 
 import requests
 
+from email_checks import check_email
+
 # Public values (safe to commit). Override with APEX_SUPABASE_URL / APEX_SUPABASE_PUBLISHABLE_KEY if you use another project.
 DEFAULT_SUPABASE_URL = "https://gpzwbeeadxxnuanbcvav.supabase.co"
 DEFAULT_PUBLISHABLE_KEY = "sb_publishable_QRynZ9NvQgjU1TzFQcM3fA_AWCJ8Lwl"
@@ -221,6 +223,9 @@ class CloudClient:
             raise CloudError("Full name must be at least 2 characters.")
         if not self.valid_email(clean_email):
             raise CloudError("Please enter a valid email address.")
+        address = check_email(clean_email)
+        if not address.ok:
+            raise CloudError(address.message)
         problem = self.password_problem(password)
         if problem:
             raise CloudError(problem)

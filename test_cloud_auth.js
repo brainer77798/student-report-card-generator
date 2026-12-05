@@ -72,6 +72,16 @@ function makeStore() {
     console.log('✓ Configuration: only the URL and the publishable key are accepted; a service-role key is refused.');
   }
 
+  // ---------------------------------------------------------------- disposable addresses are refused at sign-up
+  {
+    const api = connect();
+    const refusedSignUp = await CloudAuth.register({ name: 'Temp Person', email: 'someone@mailinator.com', password: 'Summer2026' });
+    assert.strictEqual(refusedSignUp.success, false);
+    assert.match(refusedSignUp.error, /permanent email address/);
+    assert.strictEqual(api.requests.length, 0, 'nothing is sent for a disposable address');
+    console.log('✓ Sign-up: disposable addresses are refused before anything is sent.');
+  }
+
   // ---------------------------------------------------------------- sign-up validation
   {
     const api = connect();

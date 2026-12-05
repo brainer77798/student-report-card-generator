@@ -1,0 +1,40 @@
+# Disposable / temporary e-mail domains. One domain per line. Lines starting with # are ignored.
+# This is a starter list: update it from a maintained source before relying on it (VERIFY_DISPOSABLE_FILE can point
+# at your own list). A domain missing from this list is not proof that it is permanent.
+10minutemail.com
+10minutemail.net
+20minutemail.com
+burnermail.io
+discard.email
+dispostable.com
+dropmail.me
+emailondeck.com
+fakeinbox.com
+getairmail.com
+getnada.com
+guerrillamail.com
+guerrillamail.net
+guerrillamail.org
+guerrillamailblock.com
+harakirimail.com
+inboxbear.com
+jetable.org
+maildrop.cc
+mailinator.com
+mailinator.net
+mailnesia.com
+mintemail.com
+mohmal.com
+mytemp.email
+sharklasers.com
+spam4.me
+temp-mail.io
+temp-mail.org
+tempail.com
+tempinbox.com
+throwawaymail.com
+trashmail.com
+trashmail.net
+yopmail.com
+yopmail.fr
+yopmail.net

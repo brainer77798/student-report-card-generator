@@ -43,3 +43,8 @@ supabase/.temp/
 
 # Cloud setup secrets (read by scripts/setup-cloud.js; never commit)
 supabase/.env
+
+# Email verification: local settings and the result cache (may contain addresses)
+verify/.env
+verify/data/cache.json
+verify/data/*.tmp

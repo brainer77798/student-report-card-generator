@@ -212,6 +212,35 @@ def service_key():
     return f"eyJhbGciOiJIUzI1NiJ9.{part}.sig"
 
 
+class TestSignUpAddressChecks(unittest.TestCase):
+    """The same answers as js/email-checks.js (test_verify.js checks the JavaScript side of this table)."""
+
+    CASES = [
+        ("jaisiv.2022@gmail.com", True, None),
+        ("  Ada@Gmail.COM ", True, None),
+        ("info@school.edu", True, None),
+        ("someone@mailinator.com", False, "disposable_domain"),
+        ("x@mx.guerrillamail.com", False, "disposable_domain"),
+        ("bad@@x", False, "syntax_invalid"),
+        ("a@localhost", False, "syntax_invalid"),
+        ("a..b@school.edu", False, "syntax_invalid"),
+    ]
+
+    def test_refuses_disposable_and_malformed_addresses(self):
+        from email_checks import check_email
+        for address, ok, reason in self.CASES:
+            with self.subTest(address=address):
+                result = check_email(address)
+                self.assertEqual(result.ok, ok)
+                self.assertEqual(result.reason, reason)
+
+    def test_sign_up_refuses_a_disposable_address_before_anything_is_sent(self):
+        client, fake = make_client()
+        with self.assertRaisesRegex(sb.CloudError, "permanent email address"):
+            client.sign_up("Ada Lovelace", "someone@mailinator.com", "Summer2026")
+        self.assertEqual(fake.calls, [])
+
+
 class TestErrorMessages(unittest.TestCase):
     def test_a_missing_table_says_what_to_run(self):
         err = sb.describe_error(404, {"code": "PGRST205", "message": "Could not find the table 'public.workspaces'"}, "fallback")

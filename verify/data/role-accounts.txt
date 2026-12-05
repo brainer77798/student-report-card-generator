@@ -1,0 +1,25 @@
+# Role-based mailboxes (the local part of the address). They are flagged, never treated as undeliverable.
+abuse
+accounts
+admin
+billing
+contact
+help
+hello
+hr
+info
+jobs
+legal
+mail
+marketing
+noreply
+no-reply
+office
+postmaster
+press
+privacy
+sales
+security
+support
+team
+webmaster

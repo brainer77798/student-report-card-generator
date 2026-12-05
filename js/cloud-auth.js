@@ -89,6 +89,12 @@ const CloudAuth = (() => {
     if (email) memoryStore[RECOVERY_KEY] = email; else delete memoryStore[RECOVERY_KEY];
   }
 
+  // The sign-up address check (syntax and disposable domains), from js/email-checks.js in the browser and in Node tests
+  function signUpEmailChecks() {
+    if (typeof EmailChecks !== 'undefined') return EmailChecks;
+    return require('./email-checks.js');
+  }
+
   // ------------------------------------------------------------------ validation helpers
   /** The password-strength meter shown while a password is typed (same tiers the web app always used). */
   function evaluatePasswordStrength(password) {
@@ -414,6 +420,8 @@ const CloudAuth = (() => {
     if (cleanName.length < 2) return fail('Full name must be at least 2 characters.');
     const cleanEmail = normalizeEmail(email);
     if (!isValidEmail(cleanEmail)) return fail('Please enter a valid email address.');
+    const addressCheck = signUpEmailChecks().check(cleanEmail);
+    if (!addressCheck.ok) return fail(addressCheck.message);
     const problem = passwordProblem(password);
     if (problem) return fail(problem);
     if (!ROLES.includes(role)) return fail('Please choose a valid account type.');
