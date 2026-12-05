@@ -90,6 +90,7 @@ function createFakeSupabase(options = {}) {
       if (!u) {
         u = { id: `cu_${nextId++}`, email: e, password, metadata: callOptions.data || {}, createdAt: new Date(clock()).toISOString(), confirmed: !!options.autoConfirm, identities: [{ provider: 'email' }] };
         users.set(e, u);
+        workspaces.set(u.id, {}); // the database trigger on auth.users creates the empty row when the account is created
       } else {
         u.password = password;
         u.metadata = callOptions.data || {};
@@ -256,6 +257,7 @@ function createFakeSupabase(options = {}) {
     seedUser(email, password, metadata = {}, confirmed = true) {
       const e = lower(email);
       users.set(e, { id: `cu_${nextId++}`, email: e, password, metadata, createdAt: new Date(clock()).toISOString(), confirmed, identities: [{ provider: 'email' }] });
+      workspaces.set(users.get(e).id, {}); // as the database trigger does for every new account
       return users.get(e);
     },
     /** Test helper: makes every pending link for this address expired. */

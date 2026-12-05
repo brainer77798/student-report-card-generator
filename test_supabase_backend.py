@@ -420,6 +420,14 @@ class TestAccountActions(unittest.TestCase):
 
 
 class TestWorkspaces(unittest.TestCase):
+    def test_an_empty_row_is_no_workspace_yet(self):
+        fake = FakeSupabase()
+        client, _ = make_client(fake)
+        fake.users["ada@school.edu"] = {"id": "u1", "email": "ada@school.edu", "password": "Summer2026", "confirmed": True, "metadata": {}}
+        ada = client.sign_in("ada@school.edu", "Summer2026")
+        fake.workspaces["u1"] = {}  # the row the database creates with every new account, before its first change
+        self.assertIsNone(client.load_workspace(ada), "an empty row starts a blank workspace, it is not loaded as data")
+
     def test_a_refused_save_says_why_and_writes_nothing(self):
         fake = FakeSupabase()
         client, _ = make_client(fake)

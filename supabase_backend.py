@@ -348,7 +348,8 @@ class CloudClient:
         if not rows:
             return None
         data = rows[0].get("data") if isinstance(rows, list) else None
-        return data if isinstance(data, dict) else None
+        # a new account's row is empty ({}) until its first change: that is "no workspace yet"
+        return data if isinstance(data, dict) and data.get("classData") else None
 
     def save_workspace(self, session: Dict[str, Any], workspace: Dict[str, Any]) -> None:
         self._request("POST", "/rest/v1/workspaces", token=session["access_token"], params={"on_conflict": "user_id"},

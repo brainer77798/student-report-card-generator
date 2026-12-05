@@ -166,7 +166,9 @@ const latest = (api, to, type) => {
     assert.strictEqual(d.getElementById('cohort-avg').textContent, '—');
     assert.strictEqual(d.getElementById('live-gpa').textContent, '—');
     assert.match(d.getElementById('roster-table-body').textContent, /No students yet/);
-    assert.strictEqual(api.workspaces.size, 0, 'nothing is saved before the teacher adds anything');
+    const created = api.users.get('new.teacher@school.edu');
+    assert.deepStrictEqual(api.workspaces.get(created.id), {}, 'the account has its own empty workspace row from the moment it is created');
+    assert.strictEqual(d.getElementById('cohort-count').textContent, '0', 'and the empty row shows no students');
 
     d.getElementById('student-name').value = 'Ada Lovelace';
     fire(w, d.getElementById('student-name'), 'input');

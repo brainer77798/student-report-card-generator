@@ -16,6 +16,7 @@ const MIGRATIONS = fs.readdirSync(path.join(__dirname, 'supabase', 'migrations')
 
 const ME = '00000000-0000-4000-8000-0000000000a1';
 const OTHER = '00000000-0000-4000-8000-0000000000a2';
+const NEW = '00000000-0000-4000-8000-0000000000a3'; // an account created after the migrations ran
 
 // What PostgREST sends for POST /rest/v1/workspaces?on_conflict=user_id with Prefer: resolution=merge-duplicates
 const UPSERT = 'insert into public.workspaces (user_id, data) values ($1, $2::jsonb) on conflict (user_id) do update set data = excluded.data';
@@ -60,6 +61,14 @@ async function main() {
     assert.match(failed.message, pattern);
   }
 
+  // ------------------------------------------------------------ every account has its row from the moment it is created
+  await db.exec('reset role;');
+  const rowsFor = async (id) => (await db.query('select data from public.workspaces where user_id = $1', [id])).rows;
+  assert.deepStrictEqual((await rowsFor(ME))[0].data, {}, 'accounts that existed before the migration got their row');
+  await db.query('insert into auth.users (id) values ($1)', [NEW]);
+  assert.deepStrictEqual((await rowsFor(NEW))[0].data, {}, 'a new account gets an empty row when it is created');
+  console.log('✓ Every account gets its workspace row when it is created; accounts that already existed got one too.');
+
   // ------------------------------------------------------------ without the grants, a signed-in save is refused
   // This is the failure the app reports as "permission denied for table workspaces" until the grants are run.
   await refused(ME, UPSERT, [ME, '{"classData":{"students":[]}}'], /permission denied for table workspaces/);
@@ -101,6 +110,16 @@ async function main() {
   await refused(null, UPSERT, [ME, '{}'], /permission denied/);
   await refused(ME, 'delete from public.workspaces where user_id = $1', [ME], /permission denied/);
   console.log('✓ Anonymous visitors cannot touch the table; the app never deletes a workspace row directly.');
+
+  // the empty row of a new account is its own, and it goes with the account
+  const own = (await as(NEW, LOAD, [NEW])).rows;
+  assert.strictEqual(own.length, 1, 'the new account reads its own row');
+  assert.deepStrictEqual(own[0].data, {}, 'and it is still empty');
+  assert.strictEqual((await as(ME, LOAD, [NEW])).rows.length, 0, 'other accounts do not see it');
+  await db.exec('reset role;');
+  await db.query('delete from auth.users where id = $1', [NEW]);
+  assert.strictEqual((await rowsFor(NEW)).length, 0, 'deleting the account removes its workspace row');
+  console.log('✓ A new account reads its own empty row, other accounts cannot, and deleting the account removes the row.');
 
   await db.exec('reset role;');
   console.log('\nWorkspace table checks passed.');

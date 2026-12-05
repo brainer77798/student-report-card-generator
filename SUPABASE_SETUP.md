@@ -161,6 +161,10 @@ use this table.)
 
 The Streamlit edition shows a clear message until this has been done.
 
+Every account gets its row when the account is created (an empty row, until the first change). The same script installs
+a trigger on the accounts table for this, and creates the rows for accounts that already exist. The migration
+`supabase/migrations/20261206000000_workspace_on_signup.sql` does the same thing if you apply migrations instead.
+
 ## 4. Put the public values in the web app
 
 Open `js/supabase-config.js` and fill in the two values:
@@ -304,7 +308,7 @@ owner's inbox. Accounts from older browser-only builds were never uploaded and c
 ## 13. Where the data lives
 
 Each account's workspace (students, marks, attendance, tasks and settings) is one row in the `workspaces` table
-(step 3b), readable and writable only by that account. The web app and the Streamlit edition both save there, so the
+(step 3b), created with the account and readable and writable only by that account. The web app and the Streamlit edition both save there, so the
 same account sees the same data on any browser. Deleting the account also deletes its row.
 
 ## 14. Security notes (read before going live)

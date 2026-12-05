@@ -40,3 +40,27 @@ create trigger workspaces_touch before update on public.workspaces
 grant usage on schema public to authenticated;
 grant select, insert, update on public.workspaces to authenticated;
 revoke all on public.workspaces from anon;
+
+-- Every account gets its workspace row when the account is created (empty until the first change).
+-- The app treats an empty row as "no workspace yet". The row goes with the account (on delete cascade).
+create or replace function public.create_workspace_for_new_user() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.workspaces (user_id, data)
+  values (new.id, '{}'::jsonb)
+  on conflict (user_id) do nothing;
+  return new;
+end;
+$$;
+
+revoke execute on function public.create_workspace_for_new_user() from public, anon, authenticated;
+
+drop trigger if exists on_auth_user_created_workspace on auth.users;
+create trigger on_auth_user_created_workspace
+  after insert on auth.users
+  for each row execute function public.create_workspace_for_new_user();
+
+-- Accounts that already exist get their row now.
+insert into public.workspaces (user_id, data)
+select id, '{}'::jsonb from auth.users
+on conflict (user_id) do nothing;
